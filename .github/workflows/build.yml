@@ -78,7 +78,7 @@ jobs:
 
           static void DestroyNotificationIfNeeded() {
               if (sNotifReady && sNotifHandle != 0) {
-                  NotificationModule_FinishDynamicNotification(sNotifHandle);
+                  NotificationModule_FinishDynamicNotification(sNotifHandle, 0.25f);
                   sNotifHandle = 0;
               }
           }
@@ -117,21 +117,18 @@ jobs:
           }
 
           static WUPSConfigAPICallbackStatus ConfigMenuOpened(WUPSConfigCategoryHandle rootHandle) {
-              WUPSConfigCategoryRef root = {rootHandle};
-
-              WUPSConfigItemBooleanRef showItem = nullptr;
-              if (WUPSConfigItemBoolean_Create("show_overlay", "Mostrar en pantalla",
-                                               WUPSConfigItemBoolean_GetDefaultValue(),
-                                               sShowOverlay.load(),
-                                               ShowOverlayChanged, &showItem) == WUPSCONFIG_ITEM_RESULT_SUCCESS) {
-                  WUPSConfigCategory_AddItem(root, WUPSConfigItemBoolean_GetConfigItem(showItem));
+              WUPSConfigItemHandle showItem = nullptr;
+              if (WUPSConfigItemBoolean_CreateEx("show_overlay", "Mostrar en pantalla",
+                                                 true, sShowOverlay.load(),
+                                                 ShowOverlayChanged, &showItem) == WUPSCONFIG_API_RESULT_SUCCESS) {
+                  WUPSConfigAPI_Category_AddItem(rootHandle, showItem);
               }
 
-              WUPSConfigItemIntegerRangeRef intervalItem = nullptr;
-              if (WUPSConfigItemIntegerRange_Create("interval_sec", "Intervalo (segundos)",
-                                                    2, static_cast<int32_t>(sIntervalSec.load()),
-                                                    1, 30, IntervalChanged, &intervalItem) == WUPSCONFIG_ITEM_RESULT_SUCCESS) {
-                  WUPSConfigCategory_AddItem(root, WUPSConfigItemIntegerRange_GetConfigItem(intervalItem));
+              WUPSConfigItemHandle intervalItem = nullptr;
+              if (WUPSConfigItemIntegerRange_CreateEx("interval_sec", "Intervalo (segundos)",
+                                                      2, static_cast<int32_t>(sIntervalSec.load()),
+                                                      1, 30, IntervalChanged, &intervalItem) == WUPSCONFIG_API_RESULT_SUCCESS) {
+                  WUPSConfigAPI_Category_AddItem(rootHandle, intervalItem);
               }
 
               return WUPSCONFIG_API_CALLBACK_RESULT_SUCCESS;
@@ -164,8 +161,8 @@ jobs:
               uint32_t initial = ReadFreeMem2MB();
               sFreeMB.store(initial);
 
-              WUPSConfigAPIOptions configOptions = {};
-              configOptions.numCategories = 0;
+              WUPSConfigAPIOptionsV1 configOptions{};
+              configOptions.version = WUPS_CONFIG_API_VERSION_1;
               WUPSConfigAPI_Init(configOptions, ConfigMenuOpened, ConfigMenuClosed);
 
               if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
