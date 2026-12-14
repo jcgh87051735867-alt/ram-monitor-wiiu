@@ -23,10 +23,6 @@ jobs:
             make -C /tmp/notif_src
             make -C /tmp/notif_src install
 
-            API_H="/opt/devkitpro/wups/include/wups/button_combo/api.h"
-            echo "=== button_combo/api.h ==="
-            sed -n '/struct WUPSButtonCombo_ComboOptions/,/};/p' "$API_H" || true
-
             PROJ_DIR="/tmp/wups_src/plugins/example_plugin_cpp"
             MAKEFILE_PATH="$PROJ_DIR/Makefile"
             printf '\nCXXFLAGS += -I/opt/devkitpro/wums/include\nCFLAGS += -I/opt/devkitpro/wums/include\nLDFLAGS += -L/opt/devkitpro/wums/lib\nLIBS := -lnotifications $(LIBS)\n' >> "$MAKEFILE_PATH"
@@ -35,25 +31,23 @@ jobs:
             cat << 'EOF' > "$SRC_FILE"
           extern "C" __attribute__((weak)) void __init_wut_thread(void) {}
           #include <wups.h>
-          #include <wups/button_combo/api.h>
           #include <notifications/notifications.h>
           #include <coreinit/memexpheap.h>
+          #include <coreinit/time.h>
           #include <vpad/input.h>
           #include <cstdio>
           #include <cstdint>
 
           WUPS_PLUGIN_NAME("RAM Monitor");
           WUPS_PLUGIN_DESCRIPTION("HUD ligero MEM2 con L+R+Abajo");
-          WUPS_PLUGIN_VERSION("v2.0-hud");
+          WUPS_PLUGIN_VERSION("v2.1-hud");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
           WUPS_USE_WUT_DEVOPTAB();
 
-          static bool sInGame = false;
           static bool sNotifInit = false;
-          static WUPSButtonCombo_ComboHandle sComboHandle{};
-          static bool sComboRegistered = false;
+          static OSTime sLastTriggerTime = 0;
 
           static uint32_t ReadFreeMem2MB() {
               MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
@@ -61,13 +55,7 @@ jobs:
               return b / (1024 * 1024);
           }
 
-          static void ShowMem2Popup(WUPSButtonCombo_ControllerTypes controller, WUPSButtonCombo_ComboHandle handle, void *context) {
-              (void)controller;
-              (void)handle;
-              (void)context;
-              if (!sInGame) {
-                  return;
-              }
+          static void ShowMem2Notification() {
               if (!sNotifInit) {
                   if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
                       sNotifInit = true;
@@ -81,29 +69,9 @@ jobs:
               }
           }
 
-          static bool RegisterComboSafe() {
-          #if defined(WUPS_BUTTON_COMBO_VERSION_MAJOR)
-          #endif
-              WUPSButtonCombo_ComboOptions options{};
-              options.label = "Mostrar RAM MEM2";
-              options.combo.buttons = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;
-              options.combo.holdDurationInMs = 200;
-              options.callback = ShowMem2Popup;
-              options.context = nullptr;
-
-              WUPSButtonCombo_ComboStatus status = WUPS_BUTTON_COMBO_COMBO_STATUS_INVALID_STATUS;
-              return WUPSButtonComboAPI_AddButtonCombo(&options, &sComboHandle, &status) == WUPS_BUTTON_COMBO_ERROR_SUCCESS;
-          }
-
-          INITIALIZE_PLUGIN() {
-              sComboRegistered = RegisterComboSafe();
-          }
+          INITIALIZE_PLUGIN() {}
 
           DEINITIALIZE_PLUGIN() {
-              if (sComboRegistered) {
-                  WUPSButtonComboAPI_RemoveButtonCombo(sComboHandle);
-                  sComboRegistered = false;
-              }
               if (sNotifInit) {
                   NotificationModule_DeInitLibrary();
                   sNotifInit = false;
@@ -111,67 +79,27 @@ jobs:
           }
 
           ON_APPLICATION_START() {
-              sInGame = true;
+              VPADStatus status{};
+              VPADReadError error = VPAD_READ_SUCCESS;
+              if (VPADRead(VPAD_CHAN_0, &status, 1, &error) > 0 && error == VPAD_READ_SUCCESS) {
+                  uint32_t combo = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;
+                  if ((status.hold & combo) == combo) {
+                      OSTime now = OSGetSystemTime();
+                      if (now - sLastTriggerTime > OSMillisecondsToTicks(800)) {
+                          sLastTriggerTime = now;
+                          ShowMem2Notification();
+                      }
+                  }
+              }
           }
 
           ON_APPLICATION_ENDS() {
-              sInGame = false;
               if (sNotifInit) {
                   NotificationModule_DeInitLibrary();
                   sNotifInit = false;
               }
           }
           EOF
-
-            python3 - << 'PYEOF'
-          import re
-
-          api_path = "/opt/devkitpro/wups/include/wups/button_combo/api.h"
-          src_path = "/tmp/wups_src/plugins/example_plugin_cpp/src/main.cpp"
-
-          with open(api_path, "r", encoding="utf-8", errors="ignore") as f:
-              api_text = f.read()
-
-          with open(src_path, "r", encoding="utf-8") as f:
-              src_text = f.read()
-
-          m = re.search(r"typedef\s+struct\s+WUPSButtonCombo_ComboOptions\s*\{(.*?)\}\s*WUPSButtonCombo_ComboOptions\s*;", api_text, re.S)
-          if not m:
-              m = re.search(r"struct\s+WUPSButtonCombo_ComboOptions\s*\{(.*?)\}\s*;", api_text, re.S)
-
-          lines = []
-          if m:
-              body = m.group(1)
-              for raw_line in body.splitlines():
-                  clean = re.sub(r"//.*|/\*.*?\*/", "", raw_line).strip().rstrip(";")
-                  if not clean:
-                      continue
-                  parts = clean.split()
-                  field = parts[-1].lstrip("*")
-                  if "label" in field and "label" not in "".join(lines):
-                      lines.append(f'    options.{field} = "Mostrar RAM MEM2";')
-                  elif "button" in field:
-                      lines.append(f'    options.{field} = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;')
-                  elif "hold" in field or "duration" in field or "ms" in field.lower():
-                      lines.append(f'    options.{field} = 200;')
-                  elif "callback" in field:
-                      lines.append(f'    options.{field} = ShowMem2Popup;')
-                  elif "context" in field or "user" in field:
-                      lines.append(f'    options.{field} = nullptr;')
-
-          if lines:
-              replacement = (
-                  "static bool RegisterComboSafe() {\n"
-                  "    WUPSButtonCombo_ComboOptions options{};\n"
-                  + "\n".join(lines) + "\n"
-                  "    WUPSButtonCombo_ComboStatus status = WUPS_BUTTON_COMBO_COMBO_STATUS_INVALID_STATUS;\n"
-                  '    return WUPSButtonComboAPI_AddButtonCombo(&options, &sComboHandle, &status) == WUPS_BUTTON_COMBO_ERROR_SUCCESS;\n'
-                  "}"
-              )
-              src_text = re.sub(r"static bool RegisterComboSafe\(\)\s*\{.*?\n\s*\}", replacement, src_text, flags=re.S)
-              with open(src_path, "w", encoding="utf-8") as f:
-                  f.write(src_text)
-          PYEOF
 
             make -C "$PROJ_DIR"
             WPS_FILE=$(find "$PROJ_DIR" -name "*.wps" 2>/dev/null | head -n 1)
