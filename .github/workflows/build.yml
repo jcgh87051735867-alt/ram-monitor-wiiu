@@ -15,11 +15,14 @@ jobs:
           export PATH="$DEVKITPPC/bin:$DEVKITPRO/tools/bin:$PATH"
           mkdir -p /tmp/wiiu_build
           printf '%s\n' '#include <wups.h>' '#include <coreinit/memexpheap.h>' '#include <cstdint>' 'WUPS_PLUGIN_NAME("RAM Monitor");' 'WUPS_PLUGIN_DESCRIPTION("Monitor MEM2");' 'WUPS_PLUGIN_VERSION("v1.0");' 'WUPS_PLUGIN_AUTHOR("Usuario");' 'WUPS_PLUGIN_LICENSE("GPLv3");' 'static uint32_t sFreeMB = 0;' 'INITIALIZE_PLUGIN() {}' 'DEINITIALIZE_PLUGIN() {}' 'ON_APPLICATION_START() { MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2); uint32_t b = (h != nullptr) ? MEMGetAllocatableSizeForExpHeapEx(h, 4) : 0; sFreeMB = b / (1024 * 1024); }' 'ON_APPLICATION_ENDS() { sFreeMB = 0; }' > /tmp/wiiu_build/main.cpp
-          find /opt/devkitpro -name "wups.specs" -o -name "elf2rpl" 2>/dev/null || true
+          ls -la /opt/devkitpro || true
+          find /opt/devkitpro -maxdepth 3 2>/dev/null || true
           WUT_DIR="${WUT_ROOT:-$DEVKITPRO/wut}"
           PORT_DIR="${PORTLIBS:-$DEVKITPRO/portlibs/wiiu}"
           SPECS_PATH=$(find /opt/devkitpro -name "wups.specs" 2>/dev/null | head -n 1)
           ELF2RPL_BIN=$(find /opt/devkitpro -name "elf2rpl" 2>/dev/null | head -n 1)
+          echo "SPECS_PATH=$SPECS_PATH"
+          echo "ELF2RPL_BIN=$ELF2RPL_BIN"
           powerpc-eabi-g++ -O2 -Wall -std=gnu++20 -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ -I"$WUT_DIR/include" -I"$PORT_DIR/include" -c /tmp/wiiu_build/main.cpp -o /tmp/wiiu_build/main.o
           powerpc-eabi-g++ -L"$WUT_DIR/lib" -L"$PORT_DIR/lib" -mcpu=750 -meabi -mhard-float -specs="$SPECS_PATH" /tmp/wiiu_build/main.o -lwups -lwut -o /tmp/wiiu_build/ram_monitor.elf
           "$ELF2RPL_BIN" /tmp/wiiu_build/ram_monitor.elf /tmp/wiiu_build/ram_monitor.wps
