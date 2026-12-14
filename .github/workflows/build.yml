@@ -14,79 +14,56 @@ jobs:
           export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
           export DEVKITPPC="${DEVKITPPC:-$DEVKITPRO/devkitPPC}"
           export PATH="$DEVKITPPC/bin:$DEVKITPRO/tools/bin:$PATH"
-
           mkdir -p /tmp/wiiu_build
           cat << 'EOF' > /tmp/wiiu_build/main.cpp
-#include <wups.h>
-#include <notifications/notifications.h>
-#include <coreinit/memexpheap.h>
-#include <coreinit/thread.h>
-#include <coreinit/time.h>
-#include <cstdio>
-
-WUPS_PLUGIN_NAME("RAM Monitor");
-WUPS_PLUGIN_DESCRIPTION("Alerta cuando baja la memoria MEM2 libre");
-WUPS_PLUGIN_VERSION("v1.0");
-WUPS_PLUGIN_AUTHOR("Usuario");
-WUPS_PLUGIN_LICENSE("GPLv3");
-
-static bool sRunning = false;
-static OSThread sMonitorThread;
-alignas(8) static uint8_t sThreadStack[0x4000];
-
-static int MonitorThreadEntry(int argc, const char** argv) {
-    while (sRunning) {
-        MEMHeapHandle mem2Heap = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
-        uint32_t freeBytes = 0;
-        if (mem2Heap != nullptr) {
-            freeBytes = MEMGetAllocatableSizeForExpHeapEx(mem2Heap, 4);
-        }
-        uint32_t freeMB = freeBytes / (1024 * 1024);
-        if (freeMB > 0 && freeMB < 50) {
-            char msg[80];
-            snprintf(msg, sizeof(msg), "AVISO RAM: %u MB libres - Guarda partida", freeMB);
-            NotificationModule_AddInfoNotification(msg);
-            OSSleepTicks(OSSecondsToTicks(12));
-        } else {
-            OSSleepTicks(OSSecondsToTicks(2));
-        }
-    }
-    return 0;
-}
-
-ON_APPLICATION_START() {
-    NotificationModule_InitLibrary();
-    sRunning = true;
-    OSCreateThread(&sMonitorThread, MonitorThreadEntry, 0, nullptr,
-                   sThreadStack + sizeof(sThreadStack), sizeof(sThreadStack),
-                   16, OS_THREAD_ATTR_AFFINITY_ANY);
-    OSResumeThread(&sMonitorThread);
-}
-
-ON_APPLICATION_ENDS() {
-    sRunning = false;
-    OSJoinThread(&sMonitorThread, nullptr);
-    NotificationModule_DeInitLibrary();
-}
-EOF
-
+          #include <wups.h>
+          #include <notifications/notifications.h>
+          #include <coreinit/memexpheap.h>
+          #include <coreinit/thread.h>
+          #include <coreinit/time.h>
+          #include <cstdio>
+          WUPS_PLUGIN_NAME("RAM Monitor");
+          WUPS_PLUGIN_DESCRIPTION("Aviso cuando baja MEM2 libre");
+          WUPS_PLUGIN_VERSION("v1.0");
+          WUPS_PLUGIN_AUTHOR("Usuario");
+          WUPS_PLUGIN_LICENSE("GPLv3");
+          static bool sRunning = false;
+          static OSThread sMonitorThread;
+          alignas(8) static uint8_t sThreadStack[0x4000];
+          static int MonitorThreadEntry(int argc, const char** argv) {
+            while (sRunning) {
+              MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
+              uint32_t freeBytes = (h != nullptr) ? MEMGetAllocatableSizeForExpHeapEx(h, 4) : 0;
+              uint32_t freeMB = freeBytes / (1024 * 1024);
+              if (freeMB > 0 && freeMB < 50) {
+                char msg[80];
+                snprintf(msg, sizeof(msg), "AVISO RAM: %u MB libres", freeMB);
+                NotificationModule_AddInfoNotification(msg);
+                OSSleepTicks(OSSecondsToTicks(12));
+              } else {
+                OSSleepTicks(OSSecondsToTicks(2));
+              }
+            }
+            return 0;
+          }
+          ON_APPLICATION_START() {
+            NotificationModule_InitLibrary();
+            sRunning = true;
+            OSCreateThread(&sMonitorThread, MonitorThreadEntry, 0, nullptr, sThreadStack + sizeof(sThreadStack), sizeof(sThreadStack), 16, OS_THREAD_ATTR_AFFINITY_ANY);
+            OSResumeThread(&sMonitorThread);
+          }
+          ON_APPLICATION_ENDS() {
+            sRunning = false;
+            OSJoinThread(&sMonitorThread, nullptr);
+            NotificationModule_DeInitLibrary();
+          }
+          EOF
           WUT_DIR="${WUT_ROOT:-$DEVKITPRO/wut}"
           PORT_DIR="${PORTLIBS:-$DEVKITPRO/portlibs/wiiu}"
-          SPECS_FILE="$WUT_DIR/share/wups.specs"
-
-          powerpc-eabi-g++ -O2 -Wall -std=gnu++20 -mcpu=750 -meabi -mhard-float \
-            -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ \
-            -I"$WUT_DIR/include" -I"$PORT_DIR/include" \
-            -c /tmp/wiiu_build/main.cpp -o /tmp/wiiu_build/main.o
-
-          powerpc-eabi-g++ -L"$WUT_DIR/lib" -L"$PORT_DIR/lib" \
-            -mcpu=750 -meabi -mhard-float -specs="$SPECS_FILE" \
-            /tmp/wiiu_build/main.o -lwups -lnotifications -lwut \
-            -o /tmp/wiiu_build/ram_monitor.elf
-
+          powerpc-eabi-g++ -O2 -Wall -std=gnu++20 -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ -I"$WUT_DIR/include" -I"$PORT_DIR/include" -c /tmp/wiiu_build/main.cpp -o /tmp/wiiu_build/main.o
+          powerpc-eabi-g++ -L"$WUT_DIR/lib" -L"$PORT_DIR/lib" -mcpu=750 -meabi -mhard-float -specs="$WUT_DIR/share/wups.specs" /tmp/wiiu_build/main.o -lwups -lnotifications -lwut -o /tmp/wiiu_build/ram_monitor.elf
           elf2rpl /tmp/wiiu_build/ram_monitor.elf /tmp/wiiu_build/ram_monitor.wps
           cp /tmp/wiiu_build/ram_monitor.wps ./ram_monitor.wps
-
       - name: Subir ram_monitor.wps
         uses: actions/upload-artifact@v4
         with:
