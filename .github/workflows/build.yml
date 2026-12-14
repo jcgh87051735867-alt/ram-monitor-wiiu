@@ -8,19 +8,28 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar RAM Monitor
+      - name: Instalar WUPS y compilar RAM Monitor
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
             export DEVKITPPC="${DEVKITPPC:-$DEVKITPRO/devkitPPC}"
             export PATH="$DEVKITPPC/bin:$DEVKITPRO/tools/bin:$PATH"
             mkdir -p /tmp/wiiu_build
+
+            if [ ! -f "$DEVKITPRO/wut/share/wups.specs" ] && [ ! -f "$DEVKITPRO/share/wups.specs" ]; then
+              git clone --depth 1 https://github.com/wiiu-env/WiiUPluginSystem.git /tmp/wups_src
+              make -C /tmp/wups_src
+              make -C /tmp/wups_src install
+            fi
+
             printf '%s\n' '#include <wups.h>' '#include <coreinit/memexpheap.h>' '#include <cstdint>' 'WUPS_PLUGIN_NAME("RAM Monitor");' 'WUPS_PLUGIN_DESCRIPTION("Monitor MEM2");' 'WUPS_PLUGIN_VERSION("v1.0");' 'WUPS_PLUGIN_AUTHOR("Usuario");' 'WUPS_PLUGIN_LICENSE("GPLv3");' 'static uint32_t sFreeMB = 0;' 'INITIALIZE_PLUGIN() {}' 'DEINITIALIZE_PLUGIN() {}' 'ON_APPLICATION_START() { MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2); uint32_t b = (h != nullptr) ? MEMGetAllocatableSizeForExpHeapEx(h, 4) : 0; sFreeMB = b / (1024 * 1024); }' 'ON_APPLICATION_ENDS() { sFreeMB = 0; }' > /tmp/wiiu_build/main.cpp
+
             WUT_DIR="${WUT_ROOT:-$DEVKITPRO/wut}"
             PORT_DIR="${PORTLIBS:-$DEVKITPRO/portlibs/wiiu}"
             SPECS_PATH=$(find /opt/devkitpro -name "wups.specs" 2>/dev/null | head -n 1)
             ELF2RPL_BIN=$(find /opt/devkitpro -name "elf2rpl" 2>/dev/null | head -n 1)
             if [ -z "$ELF2RPL_BIN" ]; then ELF2RPL_BIN=$(command -v elf2rpl || true); fi
+
             echo "DEVKITPRO=$DEVKITPRO WUT_DIR=$WUT_DIR SPECS_PATH=$SPECS_PATH ELF2RPL_BIN=$ELF2RPL_BIN"
             powerpc-eabi-g++ -O2 -Wall -std=gnu++20 -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ -I"$WUT_DIR/include" -I"$PORT_DIR/include" -c /tmp/wiiu_build/main.cpp -o /tmp/wiiu_build/main.o
             powerpc-eabi-g++ -L"$WUT_DIR/lib" -L"$PORT_DIR/lib" -mcpu=750 -meabi -mhard-float -specs="$SPECS_PATH" /tmp/wiiu_build/main.o -lwups -lwut -o /tmp/wiiu_build/ram_monitor.elf
@@ -29,11 +38,15 @@ jobs:
           } > error_log.txt 2>&1 || true
           cat error_log.txt
           test -f ./ram_monitor.wps
-      - name: Subir log o plugin
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Subir ram_monitor.wps
+        if: success()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ram_monitor-aroma-plugin
+          path: ram_monitor.wps
+      - name: Subir log si falla
+        if: failure()
+        uses: actions/upload-artifact@v5
         with:
           name: ram_monitor-output
-          path: |
-            error_log.txt
-            ram_monitor.wps
+          path: error_log.txt
