@@ -23,6 +23,10 @@ jobs:
             make -C /tmp/notif_src
             make -C /tmp/notif_src install
 
+            API_H="/opt/devkitpro/wups/include/wups/button_combo/api.h"
+            echo "=== button_combo/api.h ==="
+            sed -n '/struct WUPSButtonCombo_ComboOptions/,/};/p' "$API_H" || true
+
             PROJ_DIR="/tmp/wups_src/plugins/example_plugin_cpp"
             MAKEFILE_PATH="$PROJ_DIR/Makefile"
             printf '\nCXXFLAGS += -I/opt/devkitpro/wums/include\nCFLAGS += -I/opt/devkitpro/wums/include\nLDFLAGS += -L/opt/devkitpro/wums/lib\nLIBS := -lnotifications $(LIBS)\n' >> "$MAKEFILE_PATH"
@@ -77,7 +81,9 @@ jobs:
               }
           }
 
-          INITIALIZE_PLUGIN() {
+          static bool RegisterComboSafe() {
+          #if defined(WUPS_BUTTON_COMBO_VERSION_MAJOR)
+          #endif
               WUPSButtonCombo_ComboOptions options{};
               options.label = "Mostrar RAM MEM2";
               options.combo.buttons = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;
@@ -86,9 +92,11 @@ jobs:
               options.context = nullptr;
 
               WUPSButtonCombo_ComboStatus status = WUPS_BUTTON_COMBO_COMBO_STATUS_INVALID_STATUS;
-              if (WUPSButtonComboAPI_AddButtonCombo(options, &sComboHandle, &status) == WUPS_BUTTON_COMBO_ERROR_SUCCESS) {
-                  sComboRegistered = true;
-              }
+              return WUPSButtonComboAPI_AddButtonCombo(&options, &sComboHandle, &status) == WUPS_BUTTON_COMBO_ERROR_SUCCESS;
+          }
+
+          INITIALIZE_PLUGIN() {
+              sComboRegistered = RegisterComboSafe();
           }
 
           DEINITIALIZE_PLUGIN() {
@@ -114,6 +122,56 @@ jobs:
               }
           }
           EOF
+
+            python3 - << 'PYEOF'
+          import re
+
+          api_path = "/opt/devkitpro/wups/include/wups/button_combo/api.h"
+          src_path = "/tmp/wups_src/plugins/example_plugin_cpp/src/main.cpp"
+
+          with open(api_path, "r", encoding="utf-8", errors="ignore") as f:
+              api_text = f.read()
+
+          with open(src_path, "r", encoding="utf-8") as f:
+              src_text = f.read()
+
+          m = re.search(r"typedef\s+struct\s+WUPSButtonCombo_ComboOptions\s*\{(.*?)\}\s*WUPSButtonCombo_ComboOptions\s*;", api_text, re.S)
+          if not m:
+              m = re.search(r"struct\s+WUPSButtonCombo_ComboOptions\s*\{(.*?)\}\s*;", api_text, re.S)
+
+          lines = []
+          if m:
+              body = m.group(1)
+              for raw_line in body.splitlines():
+                  clean = re.sub(r"//.*|/\*.*?\*/", "", raw_line).strip().rstrip(";")
+                  if not clean:
+                      continue
+                  parts = clean.split()
+                  field = parts[-1].lstrip("*")
+                  if "label" in field and "label" not in "".join(lines):
+                      lines.append(f'    options.{field} = "Mostrar RAM MEM2";')
+                  elif "button" in field:
+                      lines.append(f'    options.{field} = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;')
+                  elif "hold" in field or "duration" in field or "ms" in field.lower():
+                      lines.append(f'    options.{field} = 200;')
+                  elif "callback" in field:
+                      lines.append(f'    options.{field} = ShowMem2Popup;')
+                  elif "context" in field or "user" in field:
+                      lines.append(f'    options.{field} = nullptr;')
+
+          if lines:
+              replacement = (
+                  "static bool RegisterComboSafe() {\n"
+                  "    WUPSButtonCombo_ComboOptions options{};\n"
+                  + "\n".join(lines) + "\n"
+                  "    WUPSButtonCombo_ComboStatus status = WUPS_BUTTON_COMBO_COMBO_STATUS_INVALID_STATUS;\n"
+                  '    return WUPSButtonComboAPI_AddButtonCombo(&options, &sComboHandle, &status) == WUPS_BUTTON_COMBO_ERROR_SUCCESS;\n'
+                  "}"
+              )
+              src_text = re.sub(r"static bool RegisterComboSafe\(\)\s*\{.*?\n\s*\}", replacement, src_text, flags=re.S)
+              with open(src_path, "w", encoding="utf-8") as f:
+                  f.write(src_text)
+          PYEOF
 
             make -C "$PROJ_DIR"
             WPS_FILE=$(find "$PROJ_DIR" -name "*.wps" 2>/dev/null | head -n 1)
