@@ -8,7 +8,7 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar RAM Monitor ligero
+      - name: Compilar RAM Monitor continuo bajo demanda
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -33,21 +33,30 @@ jobs:
           #include <wups.h>
           #include <notifications/notifications.h>
           #include <coreinit/memexpheap.h>
+          #include <coreinit/thread.h>
           #include <coreinit/time.h>
           #include <vpad/input.h>
+          #include <atomic>
           #include <cstdio>
           #include <cstdint>
 
           WUPS_PLUGIN_NAME("RAM Monitor");
-          WUPS_PLUGIN_DESCRIPTION("HUD ligero MEM2 con L+R+Abajo");
-          WUPS_PLUGIN_VERSION("v2.1-hud");
+          WUPS_PLUGIN_DESCRIPTION("Visualizacion continua MEM2 con L+R+Abajo");
+          WUPS_PLUGIN_VERSION("v2.2-live");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
           WUPS_USE_WUT_DEVOPTAB();
 
+          static std::atomic<bool> sInGame{false};
+          static std::atomic<bool> sActive{false};
+          static std::atomic<bool> sRunning{false};
+          static OSThread sThread;
+          static uint8_t sStack[8192] __attribute__((aligned(8)));
+          static bool sThreadCreated = false;
+          static NotificationModuleHandle sNotifHandle = 0;
           static bool sNotifInit = false;
-          static OSTime sLastTriggerTime = 0;
+          static OSTime sLastToggleTime = 0;
 
           static uint32_t ReadFreeMem2MB() {
               MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
@@ -55,49 +64,104 @@ jobs:
               return b / (1024 * 1024);
           }
 
-          static void ShowMem2Notification() {
-              if (!sNotifInit) {
-                  if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
-                      sNotifInit = true;
-                  }
+          static void CloseNotifAndThread() {
+              sRunning.store(false);
+              if (sThreadCreated) {
+                  OSJoinThread(&sThread, nullptr);
+                  sThreadCreated = false;
+              }
+              if (sNotifInit && sNotifHandle != 0) {
+                  NotificationModule_FinishDynamicNotification(sNotifHandle, 0.25f);
+                  sNotifHandle = 0;
               }
               if (sNotifInit) {
-                  uint32_t freeMB = ReadFreeMem2MB();
-                  char buf[64];
-                  snprintf(buf, sizeof(buf), "RAM MEM2 Libre: %u MB", freeMB);
-                  NotificationModule_AddInfoNotification(buf);
+                  NotificationModule_DeInitLibrary();
+                  sNotifInit = false;
+              }
+          }
+
+          static void UpdateDynamicMem2() {
+              if (!sNotifInit || !sActive.load() || !sInGame.load()) {
+                  return;
+              }
+              uint32_t freeMB = ReadFreeMem2MB();
+              char buf[64];
+              snprintf(buf, sizeof(buf), "RAM MEM2 Libre: %u MB", freeMB);
+              if (sNotifHandle == 0) {
+                  if (NotificationModule_AddDynamicNotification(buf, &sNotifHandle) != NOTIFICATION_MODULE_RESULT_SUCCESS) {
+                      sNotifHandle = 0;
+                  }
+              } else {
+                  NotificationModule_UpdateDynamicNotificationText(sNotifHandle, buf);
+              }
+          }
+
+          static int LiveThreadEntry(int argc, const char **argv) {
+              (void)argc;
+              (void)argv;
+              while (sRunning.load() && sActive.load() && sInGame.load()) {
+                  UpdateDynamicMem2();
+                  for (int i = 0; i < 20 && sRunning.load() && sActive.load() && sInGame.load(); ++i) {
+                      OSSleepTicks(OSMillisecondsToTicks(100));
+                  }
+              }
+              return 0;
+          }
+
+          static void ToggleLiveMonitor() {
+              if (!sInGame.load()) {
+                  return;
+              }
+              if (sActive.load()) {
+                  sActive.store(false);
+                  CloseNotifAndThread();
+                  return;
+              }
+
+              if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
+                  sNotifInit = true;
+                  sActive.store(true);
+                  sRunning.store(true);
+                  UpdateDynamicMem2();
+                  if (OSCreateThread(&sThread, LiveThreadEntry, 0, nullptr,
+                                     sStack + sizeof(sStack), sizeof(sStack),
+                                     20, OS_THREAD_ATTRIB_AFFINITY_ANY)) {
+                      sThreadCreated = true;
+                      OSResumeThread(&sThread);
+                  } else {
+                      sRunning.store(false);
+                      sActive.store(false);
+                  }
               }
           }
 
           INITIALIZE_PLUGIN() {}
 
           DEINITIALIZE_PLUGIN() {
-              if (sNotifInit) {
-                  NotificationModule_DeInitLibrary();
-                  sNotifInit = false;
-              }
+              sActive.store(false);
+              CloseNotifAndThread();
           }
 
           ON_APPLICATION_START() {
+              sInGame.store(true);
               VPADStatus status{};
               VPADReadError error = VPAD_READ_SUCCESS;
               if (VPADRead(VPAD_CHAN_0, &status, 1, &error) > 0 && error == VPAD_READ_SUCCESS) {
                   uint32_t combo = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;
                   if ((status.hold & combo) == combo) {
                       OSTime now = OSGetSystemTime();
-                      if (now - sLastTriggerTime > OSMillisecondsToTicks(800)) {
-                          sLastTriggerTime = now;
-                          ShowMem2Notification();
+                      if (now - sLastToggleTime > OSMillisecondsToTicks(800)) {
+                          sLastToggleTime = now;
+                          ToggleLiveMonitor();
                       }
                   }
               }
           }
 
           ON_APPLICATION_ENDS() {
-              if (sNotifInit) {
-                  NotificationModule_DeInitLibrary();
-                  sNotifInit = false;
-              }
+              sInGame.store(false);
+              sActive.store(false);
+              CloseNotifAndThread();
           }
           EOF
 
