@@ -8,11 +8,12 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar plugin
+      - name: Compilar RAM Monitor
         run: |
           set -e
-          mkdir -p /tmp/ram_build
-          cat << 'EOF' > /tmp/ram_build/main.cpp
+          env
+          mkdir -p /tmp/wiiu_build
+          cat << 'EOF' > /tmp/wiiu_build/main.cpp
 #include <wups.h>
 #include <notifications/notifications.h>
 #include <coreinit/memexpheap.h>
@@ -66,10 +67,22 @@ ON_APPLICATION_ENDS() {
 }
 EOF
 
-          powerpc-eabi-g++ -O2 -Wall -std=gnu++20 -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ -I$WUT_ROOT/include -I$PORTLIBS/include -c /tmp/ram_build/main.cpp -o /tmp/ram_build/main.o
-          powerpc-eabi-g++ -L$WUT_ROOT/lib -L$PORTLIBS/lib -mcpu=750 -meabi -mhard-float -specs=$WUT_ROOT/share/wups.specs /tmp/ram_build/main.o -lwups -lnotifications -lwut -o /tmp/ram_build/ram_monitor.elf
-          elf2rpl /tmp/ram_build/ram_monitor.elf /tmp/ram_build/ram_monitor.wps
-          cp /tmp/ram_build/ram_monitor.wps ./ram_monitor.wps
+          WUT_DIR="${WUT_ROOT:-${DEVKITPRO}/wut}"
+          PORT_DIR="${PORTLIBS:-${DEVKITPRO}/portlibs/wiiu}"
+          SPECS_FILE="$WUT_DIR/share/wups.specs"
+
+          powerpc-eabi-g++ -O2 -Wall -std=gnu++20 -mcpu=750 -meabi -mhard-float \
+            -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ \
+            -I"$WUT_DIR/include" -I"$PORT_DIR/include" \
+            -c /tmp/wiiu_build/main.cpp -o /tmp/wiiu_build/main.o
+
+          powerpc-eabi-g++ -L"$WUT_DIR/lib" -L"$PORT_DIR/lib" \
+            -mcpu=750 -meabi -mhard-float -specs="$SPECS_FILE" \
+            /tmp/wiiu_build/main.o -lwups -lnotifications -lwut \
+            -o /tmp/wiiu_build/ram_monitor.elf
+
+          elf2rpl /tmp/wiiu_build/ram_monitor.elf /tmp/wiiu_build/ram_monitor.wps
+          cp /tmp/wiiu_build/ram_monitor.wps ./ram_monitor.wps
 
       - name: Subir ram_monitor.wps
         uses: actions/upload-artifact@v4
