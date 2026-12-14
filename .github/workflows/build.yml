@@ -8,7 +8,7 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar RAM Monitor continuo bajo demanda
+      - name: Compilar RAM Monitor en juego con L+R+Abajo
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -41,22 +41,21 @@ jobs:
           #include <cstdint>
 
           WUPS_PLUGIN_NAME("RAM Monitor");
-          WUPS_PLUGIN_DESCRIPTION("Visualizacion continua MEM2 con L+R+Abajo");
-          WUPS_PLUGIN_VERSION("v2.2-live");
+          WUPS_PLUGIN_DESCRIPTION("Activa o desactiva HUD MEM2 en juego con L+R+Abajo");
+          WUPS_PLUGIN_VERSION("v2.5-combo-ingame");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
           WUPS_USE_WUT_DEVOPTAB();
 
           static std::atomic<bool> sInGame{false};
-          static std::atomic<bool> sActive{false};
-          static std::atomic<bool> sRunning{false};
+          static std::atomic<bool> sHudVisible{false};
+          static std::atomic<bool> sThreadRunning{false};
           static OSThread sThread;
           static uint8_t sStack[8192] __attribute__((aligned(8)));
           static bool sThreadCreated = false;
           static NotificationModuleHandle sNotifHandle = 0;
           static bool sNotifInit = false;
-          static OSTime sLastToggleTime = 0;
 
           static uint32_t ReadFreeMem2MB() {
               MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
@@ -64,12 +63,7 @@ jobs:
               return b / (1024 * 1024);
           }
 
-          static void CloseNotifAndThread() {
-              sRunning.store(false);
-              if (sThreadCreated) {
-                  OSJoinThread(&sThread, nullptr);
-                  sThreadCreated = false;
-              }
+          static void CloseHud() {
               if (sNotifInit && sNotifHandle != 0) {
                   NotificationModule_FinishDynamicNotification(sNotifHandle, 0.25f);
                   sNotifHandle = 0;
@@ -80,9 +74,16 @@ jobs:
               }
           }
 
-          static void UpdateDynamicMem2() {
-              if (!sNotifInit || !sActive.load() || !sInGame.load()) {
+          static void UpdateHud() {
+              if (!sHudVisible.load() || !sInGame.load()) {
                   return;
+              }
+              if (!sNotifInit) {
+                  if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
+                      sNotifInit = true;
+                  } else {
+                      return;
+                  }
               }
               uint32_t freeMB = ReadFreeMem2MB();
               char buf[64];
@@ -96,72 +97,79 @@ jobs:
               }
           }
 
-          static int LiveThreadEntry(int argc, const char **argv) {
+          static int GameInputAndHudThread(int argc, const char **argv) {
               (void)argc;
               (void)argv;
-              while (sRunning.load() && sActive.load() && sInGame.load()) {
-                  UpdateDynamicMem2();
-                  for (int i = 0; i < 20 && sRunning.load() && sActive.load() && sInGame.load(); ++i) {
-                      OSSleepTicks(OSMillisecondsToTicks(100));
+              const uint32_t combo = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;
+              bool comboWasHeld = false;
+              int updateTicks = 0;
+
+              while (sThreadRunning.load() && sInGame.load()) {
+                  VPADStatus status{};
+                  VPADReadError error = VPAD_READ_SUCCESS;
+                  if (VPADRead(VPAD_CHAN_0, &status, 1, &error) > 0 && error == VPAD_READ_SUCCESS) {
+                      bool comboHeld = ((status.hold & combo) == combo);
+                      if (comboHeld && !comboWasHeld) {
+                          bool nextState = !sHudVisible.load();
+                          sHudVisible.store(nextState);
+                          if (nextState) {
+                              updateTicks = 0;
+                              UpdateHud();
+                          } else {
+                              CloseHud();
+                          }
+                      }
+                      comboWasHeld = comboHeld;
                   }
+
+                  if (sHudVisible.load()) {
+                      updateTicks++;
+                      if (updateTicks >= 20) {
+                          UpdateHud();
+                          updateTicks = 0;
+                      }
+                  }
+
+                  OSSleepTicks(OSMillisecondsToTicks(100));
               }
+
+              CloseHud();
               return 0;
           }
 
-          static void ToggleLiveMonitor() {
-              if (!sInGame.load()) {
-                  return;
+          static void StopGameSession() {
+              sInGame.store(false);
+              sHudVisible.store(false);
+              sThreadRunning.store(false);
+              if (sThreadCreated) {
+                  OSJoinThread(&sThread, nullptr);
+                  sThreadCreated = false;
               }
-              if (sActive.load()) {
-                  sActive.store(false);
-                  CloseNotifAndThread();
-                  return;
-              }
-
-              if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
-                  sNotifInit = true;
-                  sActive.store(true);
-                  sRunning.store(true);
-                  UpdateDynamicMem2();
-                  if (OSCreateThread(&sThread, LiveThreadEntry, 0, nullptr,
-                                     sStack + sizeof(sStack), sizeof(sStack),
-                                     20, OS_THREAD_ATTRIB_AFFINITY_ANY)) {
-                      sThreadCreated = true;
-                      OSResumeThread(&sThread);
-                  } else {
-                      sRunning.store(false);
-                      sActive.store(false);
-                  }
-              }
+              CloseHud();
           }
 
           INITIALIZE_PLUGIN() {}
 
           DEINITIALIZE_PLUGIN() {
-              sActive.store(false);
-              CloseNotifAndThread();
+              StopGameSession();
           }
 
           ON_APPLICATION_START() {
+              StopGameSession();
               sInGame.store(true);
-              VPADStatus status{};
-              VPADReadError error = VPAD_READ_SUCCESS;
-              if (VPADRead(VPAD_CHAN_0, &status, 1, &error) > 0 && error == VPAD_READ_SUCCESS) {
-                  uint32_t combo = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;
-                  if ((status.hold & combo) == combo) {
-                      OSTime now = OSGetSystemTime();
-                      if (now - sLastToggleTime > OSMillisecondsToTicks(800)) {
-                          sLastToggleTime = now;
-                          ToggleLiveMonitor();
-                      }
-                  }
+              sThreadRunning.store(true);
+              if (OSCreateThread(&sThread, GameInputAndHudThread, 0, nullptr,
+                                 sStack + sizeof(sStack), sizeof(sStack),
+                                 20, OS_THREAD_ATTRIB_AFFINITY_ANY)) {
+                  sThreadCreated = true;
+                  OSResumeThread(&sThread);
+              } else {
+                  sThreadRunning.store(false);
               }
           }
 
           ON_APPLICATION_ENDS() {
-              sInGame.store(false);
-              sActive.store(false);
-              CloseNotifAndThread();
+              StopGameSession();
           }
           EOF
 
