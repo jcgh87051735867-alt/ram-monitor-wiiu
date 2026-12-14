@@ -8,7 +8,7 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar RAM Monitor con lectura y refresco corregidos
+      - name: Compilar RAM Monitor sin animacion de banner
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -19,110 +19,69 @@ jobs:
             make -C /tmp/wups_src
             make -C /tmp/wups_src install
 
-            git clone --depth 1 https://github.com/wiiu-env/libnotifications.git /tmp/notif_src
-            make -C /tmp/notif_src
-            make -C /tmp/notif_src install
-
             PROJ_DIR="/tmp/wups_src/plugins/example_plugin_cpp"
-            MAKEFILE_PATH="$PROJ_DIR/Makefile"
-            printf '\nCXXFLAGS += -I/opt/devkitpro/wums/include\nCFLAGS += -I/opt/devkitpro/wums/include\nLDFLAGS += -L/opt/devkitpro/wums/lib\nLIBS := -lnotifications $(LIBS)\n' >> "$MAKEFILE_PATH"
-
             SRC_FILE=$(find "$PROJ_DIR/src" -name "main.cpp" 2>/dev/null | head -n 1)
             cat << 'EOF' > "$SRC_FILE"
           extern "C" __attribute__((weak)) void __init_wut_thread(void) {}
           #include <wups.h>
-          #include <notifications/notifications.h>
           #include <coreinit/memexpheap.h>
           #include <coreinit/memfrmheap.h>
           #include <coreinit/memory.h>
           #include <coreinit/thread.h>
           #include <coreinit/time.h>
+          #include <coreinit/debug.h>
           #include <vpad/input.h>
           #include <atomic>
           #include <cstdio>
           #include <cstdint>
 
           WUPS_PLUGIN_NAME("RAM Monitor");
-          WUPS_PLUGIN_DESCRIPTION("Monitor MEM2/MEM1 en vivo con L+R+Abajo");
-          WUPS_PLUGIN_VERSION("v2.6-livefix");
+          WUPS_PLUGIN_DESCRIPTION("Lectura MEM2 en juego con L+R+Abajo sin animacion de banner");
+          WUPS_PLUGIN_VERSION("v3.0-hudfix");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
           WUPS_USE_WUT_DEVOPTAB();
 
           static std::atomic<bool> sInGame{false};
-          static std::atomic<bool> sHudVisible{false};
+          static std::atomic<bool> sHudActive{false};
           static std::atomic<bool> sThreadRunning{false};
           static OSThread sThread;
           static uint8_t sStack[8192] __attribute__((aligned(8)));
           static bool sThreadCreated = false;
-          static NotificationModuleHandle sNotifHandle = 0;
-          static bool sNotifInit = false;
 
-          static uint32_t GetHeapFreeBytes(MEMBaseHeapType type) {
-              MEMHeapHandle h = MEMGetBaseHeapHandle(type);
-              if (h == nullptr) {
-                  return 0;
-              }
-              uint32_t expFree = MEMGetAllocatableSizeForExpHeapEx(h, 4);
-              if (expFree > 0) {
-                  return expFree;
-              }
-              return MEMGetAllocatableSizeForFrmHeapEx(h, 4);
-          }
-
-          static void CloseHud() {
-              if (sNotifInit && sNotifHandle != 0) {
-                  NotificationModule_FinishDynamicNotification(sNotifHandle, 0.1f);
-                  sNotifHandle = 0;
-              }
-              if (sNotifInit) {
-                  NotificationModule_DeInitLibrary();
-                  sNotifInit = false;
-              }
-          }
-
-          static void RefreshHud() {
-              if (!sHudVisible.load() || !sInGame.load()) {
-                  return;
-              }
-              if (!sNotifInit) {
-                  if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
-                      sNotifInit = true;
-                  } else {
-                      return;
+          static uint32_t ReadFreeMem2KB() {
+              MEMHeapHandle h2 = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
+              uint32_t b2 = 0;
+              if (h2 != nullptr) {
+                  b2 = MEMGetAllocatableSizeForExpHeapEx(h2, 4);
+                  if (b2 == 0) {
+                      b2 = MEMGetAllocatableSizeForFrmHeapEx(h2, 4);
                   }
               }
-
-              uint32_t mem2Bytes = GetHeapFreeBytes(MEM_BASE_HEAP_MEM2);
-              uint32_t mem1Bytes = GetHeapFreeBytes(MEM_BASE_HEAP_MEM1);
-              uint32_t totalFreeBytes = mem2Bytes + mem1Bytes;
-
-              uint32_t freeMB = totalFreeBytes / (1024 * 1024);
-              uint32_t freeKB = totalFreeBytes / 1024;
-
-              char buf[96];
-              if (freeMB > 0) {
-                  snprintf(buf, sizeof(buf), "RAM Libre: %u MB (%u KB)", freeMB, freeKB);
-              } else {
-                  snprintf(buf, sizeof(buf), "RAM Heap Libre: %u KB", freeKB);
-              }
-
-              if (sNotifHandle != 0) {
-                  NotificationModule_FinishDynamicNotification(sNotifHandle, 0.05f);
-                  sNotifHandle = 0;
-              }
-              if (NotificationModule_AddDynamicNotification(buf, &sNotifHandle) != NOTIFICATION_MODULE_RESULT_SUCCESS) {
-                  sNotifHandle = 0;
-              }
+              return b2 / 1024;
           }
 
-          static int GameInputAndHudThread(int argc, const char **argv) {
+          static uint32_t ReadFreeMem1KB() {
+              MEMHeapHandle h1 = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM1);
+              uint32_t b1 = 0;
+              if (h1 != nullptr) {
+                  b1 = MEMGetAllocatableSizeForExpHeapEx(h1, 4);
+                  if (b1 == 0) {
+                      b1 = MEMGetAllocatableSizeForFrmHeapEx(h1, 4);
+                  }
+              }
+              return b1 / 1024;
+          }
+
+          static int GameLoopThread(int argc, const char **argv) {
               (void)argc;
               (void)argv;
               const uint32_t combo = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;
               bool comboWasHeld = false;
-              int updateTicks = 0;
+              int printTicks = 0;
+              uint32_t lastMem2KB = 0xFFFFFFFF;
+              uint32_t lastMem1KB = 0xFFFFFFFF;
 
               while (sThreadRunning.load() && sInGame.load()) {
                   VPADStatus status{};
@@ -130,55 +89,53 @@ jobs:
                   if (VPADRead(VPAD_CHAN_0, &status, 1, &error) > 0 && error == VPAD_READ_SUCCESS) {
                       bool comboHeld = ((status.hold & combo) == combo);
                       if (comboHeld && !comboWasHeld) {
-                          bool nextState = !sHudVisible.load();
-                          sHudVisible.store(nextState);
-                          if (nextState) {
-                              updateTicks = 0;
-                              RefreshHud();
-                          } else {
-                              CloseHud();
-                          }
+                          bool nextState = !sHudActive.load();
+                          sHudActive.store(nextState);
+                          printTicks = 10;
+                          lastMem2KB = 0xFFFFFFFF;
                       }
                       comboWasHeld = comboHeld;
                   }
 
-                  if (sHudVisible.load()) {
-                      updateTicks++;
-                      if (updateTicks >= 10) {
-                          RefreshHud();
-                          updateTicks = 0;
+                  if (sHudActive.load()) {
+                      uint32_t mem2KB = ReadFreeMem2KB();
+                      uint32_t mem1KB = ReadFreeMem1KB();
+                      printTicks++;
+                      if (printTicks >= 5 || mem2KB != lastMem2KB || mem1KB != lastMem1KB) {
+                          OSReport("[RAM_MONITOR] MEM2 libre: %u KB (%u MB) | MEM1 libre: %u KB\n",
+                                   mem2KB, mem2KB / 1024, mem1KB);
+                          lastMem2KB = mem2KB;
+                          lastMem1KB = mem1KB;
+                          printTicks = 0;
                       }
                   }
 
                   OSSleepTicks(OSMillisecondsToTicks(100));
               }
-
-              CloseHud();
               return 0;
           }
 
-          static void StopGameSession() {
+          static void StopSession() {
               sInGame.store(false);
-              sHudVisible.store(false);
+              sHudActive.store(false);
               sThreadRunning.store(false);
               if (sThreadCreated) {
                   OSJoinThread(&sThread, nullptr);
                   sThreadCreated = false;
               }
-              CloseHud();
           }
 
           INITIALIZE_PLUGIN() {}
 
           DEINITIALIZE_PLUGIN() {
-              StopGameSession();
+              StopSession();
           }
 
           ON_APPLICATION_START() {
-              StopGameSession();
+              StopSession();
               sInGame.store(true);
               sThreadRunning.store(true);
-              if (OSCreateThread(&sThread, GameInputAndHudThread, 0, nullptr,
+              if (OSCreateThread(&sThread, GameLoopThread, 0, nullptr,
                                  sStack + sizeof(sStack), sizeof(sStack),
                                  20, OS_THREAD_ATTRIB_AFFINITY_ANY)) {
                   sThreadCreated = true;
@@ -189,7 +146,7 @@ jobs:
           }
 
           ON_APPLICATION_ENDS() {
-              StopGameSession();
+              StopSession();
           }
           EOF
 
