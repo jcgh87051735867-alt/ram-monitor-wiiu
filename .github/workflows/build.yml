@@ -8,7 +8,7 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar RAM Monitor con configuracion
+      - name: Compilar RAM Monitor sin bloqueo de arranque
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -22,9 +22,6 @@ jobs:
             git clone --depth 1 https://github.com/wiiu-env/libnotifications.git /tmp/notif_src
             make -C /tmp/notif_src
             make -C /tmp/notif_src install
-
-            grep -n "Create" /opt/devkitpro/wups/include/wups/config/WUPSConfigItemBoolean.h /opt/devkitpro/wups/include/wups/config/WUPSConfigItemIntegerRange.h || true
-            grep -n "WUPSConfigAPI_Init\|WUPSConfigAPIOptionsV1" /opt/devkitpro/wups/include/wups/config_api.h || true
 
             PROJ_DIR="/tmp/wups_src/plugins/example_plugin_cpp"
             MAKEFILE_PATH="$PROJ_DIR/Makefile"
@@ -47,7 +44,7 @@ jobs:
 
           WUPS_PLUGIN_NAME("RAM Monitor");
           WUPS_PLUGIN_DESCRIPTION("Monitor MEM2 configurable");
-          WUPS_PLUGIN_VERSION("v1.3");
+          WUPS_PLUGIN_VERSION("v1.4");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -61,6 +58,7 @@ jobs:
           static uint8_t sThreadStack[8192] __attribute__((aligned(8)));
           static NotificationModuleHandle sNotifHandle = 0;
           static bool sNotifReady = false;
+          static bool sThreadCreated = false;
 
           static uint32_t ReadFreeMem2MB() {
               MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
@@ -99,6 +97,19 @@ jobs:
                   char buf[64];
                   snprintf(buf, sizeof(buf), "RAM MEM2 Libre: %u MB", freeMB);
                   NotificationModule_UpdateDynamicNotificationText(sNotifHandle, buf);
+              }
+          }
+
+          static void StopSession() {
+              sRunning.store(false);
+              if (sThreadCreated) {
+                  OSJoinThread(&sMonitorThread, nullptr);
+                  sThreadCreated = false;
+              }
+              DestroyNotificationIfNeeded();
+              if (sNotifReady) {
+                  NotificationModule_DeInitLibrary();
+                  sNotifReady = false;
               }
           }
 
@@ -161,11 +172,18 @@ jobs:
           }
 
           INITIALIZE_PLUGIN() {
-              uint32_t initial = ReadFreeMem2MB();
-              sFreeMB.store(initial);
-
               WUPSConfigAPIOptionsV1 configOptions{};
               WUPSConfigAPI_Init(configOptions, ConfigMenuOpened, ConfigMenuClosed);
+          }
+
+          DEINITIALIZE_PLUGIN() {
+              StopSession();
+          }
+
+          ON_APPLICATION_START() {
+              StopSession();
+              uint32_t initial = ReadFreeMem2MB();
+              sFreeMB.store(initial);
 
               if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
                   sNotifReady = true;
@@ -173,33 +191,18 @@ jobs:
               }
 
               sRunning.store(true);
-              OSCreateThread(&sMonitorThread, MonitorThreadEntry, 0, nullptr,
-                             sThreadStack + sizeof(sThreadStack), sizeof(sThreadStack),
-                             16, OS_THREAD_ATTRIB_AFFINITY_ANY);
-              OSResumeThread(&sMonitorThread);
-          }
-
-          DEINITIALIZE_PLUGIN() {
-              sRunning.store(false);
-              OSJoinThread(&sMonitorThread, nullptr);
-
-              DestroyNotificationIfNeeded();
-              if (sNotifReady) {
-                  NotificationModule_DeInitLibrary();
-                  sNotifReady = false;
+              if (OSCreateThread(&sMonitorThread, MonitorThreadEntry, 0, nullptr,
+                                 sThreadStack + sizeof(sThreadStack), sizeof(sThreadStack),
+                                 16, OS_THREAD_ATTRIB_AFFINITY_ANY)) {
+                  sThreadCreated = true;
+                  OSResumeThread(&sMonitorThread);
+              } else {
+                  sRunning.store(false);
               }
           }
 
-          ON_APPLICATION_START() {
-              uint32_t current = ReadFreeMem2MB();
-              sFreeMB.store(current);
-              RefreshOverlay(current);
-          }
-
           ON_APPLICATION_ENDS() {
-              uint32_t current = ReadFreeMem2MB();
-              sFreeMB.store(current);
-              RefreshOverlay(current);
+              StopSession();
           }
           EOF
 
