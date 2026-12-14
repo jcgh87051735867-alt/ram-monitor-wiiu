@@ -8,7 +8,7 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar RAM Monitor con diagnostico de memoria
+      - name: Compilar RAM Monitor con diagnostico de heaps
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -44,7 +44,7 @@ jobs:
 
           WUPS_PLUGIN_NAME("RAM Monitor");
           WUPS_PLUGIN_DESCRIPTION("Diagnostico de memoria MEM2/MEM1/FG con L+R+Abajo");
-          WUPS_PLUGIN_VERSION("v4.3-memprobe");
+          WUPS_PLUGIN_VERSION("v4.4-heaps");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -102,15 +102,9 @@ jobs:
               uint32_t m1KB = ProbeHeapBytes(MEM_BASE_HEAP_MEM1) / 1024;
               uint32_t fgKB = ProbeHeapBytes(MEM_BASE_HEAP_FG) / 1024;
 
-              uint32_t boundMem2 = 0;
-              uint32_t boundFg = 0;
-              OSGetMemBound(OS_MEM_BOUND_MEM2, &boundMem2, nullptr);
-              OSGetMemBound(OS_MEM_BOUND_FG, &boundFg, nullptr);
-
               char buf[120];
-              snprintf(buf, sizeof(buf), "#%u H2:%uKB H1:%uKB FG:%uKB B2:%uKB",
-                       seq, m2KB, m1KB, fgKB, boundMem2 / 1024);
-              (void)boundFg;
+              snprintf(buf, sizeof(buf), "#%u H2:%uKB H1:%uKB FG:%uKB",
+                       seq, m2KB, m1KB, fgKB);
 
               if (sNotifHandle == 0) {
                   if (NotificationModule_AddDynamicNotification(buf, &sNotifHandle) != NOTIFICATION_MODULE_RESULT_SUCCESS) {
