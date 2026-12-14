@@ -79,21 +79,21 @@ jobs:
 
           INITIALIZE_PLUGIN() {
               WUPSButtonCombo_ComboOptions options{};
-              options.basicCombo.label = "Mostrar RAM MEM2";
-              options.basicCombo.combo.buttons = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;
-              options.basicCombo.combo.holdDurationInMs = 200;
-              options.basicCombo.callback = ShowMem2Popup;
-              options.basicCombo.context = nullptr;
+              options.label = "Mostrar RAM MEM2";
+              options.combo.buttons = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;
+              options.combo.holdDurationInMs = 200;
+              options.callback = ShowMem2Popup;
+              options.context = nullptr;
 
               WUPSButtonCombo_ComboStatus status = WUPS_BUTTON_COMBO_COMBO_STATUS_INVALID_STATUS;
-              if (WUPSButtonComboAPI_AddCombo(options, &sComboHandle, &status) == WUPS_BUTTON_COMBO_ERROR_SUCCESS) {
+              if (WUPSButtonComboAPI_AddButtonCombo(options, &sComboHandle, &status) == WUPS_BUTTON_COMBO_ERROR_SUCCESS) {
                   sComboRegistered = true;
               }
           }
 
           DEINITIALIZE_PLUGIN() {
               if (sComboRegistered) {
-                  WUPSButtonComboAPI_RemoveCombo(sComboHandle);
+                  WUPSButtonComboAPI_RemoveButtonCombo(sComboHandle);
                   sComboRegistered = false;
               }
               if (sNotifInit) {
