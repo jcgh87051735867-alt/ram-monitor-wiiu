@@ -1,0 +1,76 @@
+name: Compilar RAM Monitor
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: wiiuenv/devkitppc:latest
+    steps:
+      - name: Generar codigo y compilar
+        run: |
+          mkdir -p src build
+          cat << 'EOF' > src/main.cpp
+          #include <wups.h>
+          #include <notifications/notifications.h>
+          #include <coreinit/memexpheap.h>
+          #include <coreinit/thread.h>
+          #include <coreinit/time.h>
+          #include <cstdio>
+
+          WUPS_PLUGIN_NAME("RAM Monitor");
+          WUPS_PLUGIN_DESCRIPTION("Alerta cuando baja la memoria MEM2 libre");
+          WUPS_PLUGIN_VERSION("v1.0");
+          WUPS_PLUGIN_AUTHOR("Usuario");
+          WUPS_PLUGIN_LICENSE("GPLv3");
+
+          static bool sRunning = false;
+          static OSThread sMonitorThread;
+          alignas(8) static uint8_t sThreadStack[0x4000];
+
+          static int MonitorThreadEntry(int argc, const char** argv) {
+              while (sRunning) {
+                  MEMHeapHandle mem2Heap = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
+                  uint32_t freeBytes = 0;
+                  if (mem2Heap != nullptr) {
+                      freeBytes = MEMGetAllocatableSizeForExpHeapEx(mem2Heap, 4);
+                  }
+                  uint32_t freeMB = freeBytes / (1024 * 1024);
+                  if (freeMB > 0 && freeMB < 50) {
+                      char msg[80];
+                      snprintf(msg, sizeof(msg), "AVISO RAM: %u MB libres - Guarda partida", freeMB);
+                      NotificationModule_AddInfoNotification(msg);
+                      OSSleepTicks(OSSecondsToTicks(12));
+                  } else {
+                      OSSleepTicks(OSSecondsToTicks(2));
+                  }
+              }
+              return 0;
+          }
+
+          ON_APPLICATION_START() {
+              NotificationModule_InitLibrary();
+              sRunning = true;
+              OSCreateThread(&sMonitorThread, MonitorThreadEntry, 0, nullptr,
+                             sThreadStack + sizeof(sThreadStack), sizeof(sThreadStack),
+                             16, OS_THREAD_ATTR_AFFINITY_ANY);
+              OSResumeThread(&sMonitorThread);
+          }
+
+          ON_APPLICATION_ENDS() {
+              sRunning = false;
+              OSJoinThread(&sMonitorThread, nullptr);
+              NotificationModule_DeInitLibrary();
+          }
+          EOF
+
+          powerpc-eabi-g++ -O2 -Wall -std=gnu++20 -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ -I$WUT_ROOT/include -I$PORTLIBS/include -c src/main.cpp -o build/main.o
+          powerpc-eabi-g++ -L$WUT_ROOT/lib -L$PORTLIBS/lib -mcpu=750 -meabi -mhard-float -specs=$WUT_ROOT/share/wups.specs build/main.o -lwups -lnotifications -lwut -o build/ram_monitor.elf
+          elf2rpl build/ram_monitor.elf ram_monitor.wps
+
+      - name: Subir ram_monitor.wps
+        uses: actions/upload-artifact@v4
+        with:
+          name: ram_monitor-aroma-plugin
+          path: ram_monitor.wps
