@@ -23,6 +23,9 @@ jobs:
             make -C /tmp/notif_src
             make -C /tmp/notif_src install
 
+            grep -n "Create" /opt/devkitpro/wups/include/wups/config/WUPSConfigItemBoolean.h /opt/devkitpro/wups/include/wups/config/WUPSConfigItemIntegerRange.h || true
+            grep -n "WUPSConfigAPI_Init\|WUPSConfigAPIOptionsV1" /opt/devkitpro/wups/include/wups/config_api.h || true
+
             PROJ_DIR="/tmp/wups_src/plugins/example_plugin_cpp"
             MAKEFILE_PATH="$PROJ_DIR/Makefile"
             printf '\nCXXFLAGS += -I/opt/devkitpro/wums/include\nCFLAGS += -I/opt/devkitpro/wums/include\nLDFLAGS += -L/opt/devkitpro/wums/lib\nLIBS := -lnotifications $(LIBS)\n' >> "$MAKEFILE_PATH"
@@ -117,17 +120,17 @@ jobs:
           }
 
           static WUPSConfigAPICallbackStatus ConfigMenuOpened(WUPSConfigCategoryHandle rootHandle) {
-              WUPSConfigItemHandle showItem = nullptr;
+              WUPSConfigItemHandle showItem{};
               if (WUPSConfigItemBoolean_CreateEx("show_overlay", "Mostrar en pantalla",
                                                  true, sShowOverlay.load(),
-                                                 ShowOverlayChanged, &showItem) == WUPSCONFIG_API_RESULT_SUCCESS) {
+                                                 ShowOverlayChanged, "Si", "No", &showItem) == WUPSCONFIG_API_RESULT_SUCCESS) {
                   WUPSConfigAPI_Category_AddItem(rootHandle, showItem);
               }
 
-              WUPSConfigItemHandle intervalItem = nullptr;
-              if (WUPSConfigItemIntegerRange_CreateEx("interval_sec", "Intervalo (segundos)",
-                                                      2, static_cast<int32_t>(sIntervalSec.load()),
-                                                      1, 30, IntervalChanged, &intervalItem) == WUPSCONFIG_API_RESULT_SUCCESS) {
+              WUPSConfigItemHandle intervalItem{};
+              if (WUPSConfigItemIntegerRange_Create("interval_sec", "Intervalo (segundos)",
+                                                  2, static_cast<int32_t>(sIntervalSec.load()),
+                                                  1, 30, IntervalChanged, &intervalItem) == WUPSCONFIG_API_RESULT_SUCCESS) {
                   WUPSConfigAPI_Category_AddItem(rootHandle, intervalItem);
               }
 
@@ -162,7 +165,6 @@ jobs:
               sFreeMB.store(initial);
 
               WUPSConfigAPIOptionsV1 configOptions{};
-              configOptions.version = WUPS_CONFIG_API_VERSION_1;
               WUPSConfigAPI_Init(configOptions, ConfigMenuOpened, ConfigMenuClosed);
 
               if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
