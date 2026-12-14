@@ -8,7 +8,7 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar RAM Monitor en juego con L+R+Abajo
+      - name: Compilar RAM Monitor con lectura y refresco corregidos
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -33,6 +33,8 @@ jobs:
           #include <wups.h>
           #include <notifications/notifications.h>
           #include <coreinit/memexpheap.h>
+          #include <coreinit/memfrmheap.h>
+          #include <coreinit/memory.h>
           #include <coreinit/thread.h>
           #include <coreinit/time.h>
           #include <vpad/input.h>
@@ -41,8 +43,8 @@ jobs:
           #include <cstdint>
 
           WUPS_PLUGIN_NAME("RAM Monitor");
-          WUPS_PLUGIN_DESCRIPTION("Activa o desactiva HUD MEM2 en juego con L+R+Abajo");
-          WUPS_PLUGIN_VERSION("v2.5-combo-ingame");
+          WUPS_PLUGIN_DESCRIPTION("Monitor MEM2/MEM1 en vivo con L+R+Abajo");
+          WUPS_PLUGIN_VERSION("v2.6-livefix");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -57,15 +59,21 @@ jobs:
           static NotificationModuleHandle sNotifHandle = 0;
           static bool sNotifInit = false;
 
-          static uint32_t ReadFreeMem2MB() {
-              MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
-              uint32_t b = (h != nullptr) ? MEMGetAllocatableSizeForExpHeapEx(h, 4) : 0;
-              return b / (1024 * 1024);
+          static uint32_t GetHeapFreeBytes(MEMBaseHeapType type) {
+              MEMHeapHandle h = MEMGetBaseHeapHandle(type);
+              if (h == nullptr) {
+                  return 0;
+              }
+              uint32_t expFree = MEMGetAllocatableSizeForExpHeapEx(h, 4);
+              if (expFree > 0) {
+                  return expFree;
+              }
+              return MEMGetAllocatableSizeForFrmHeapEx(h, 4);
           }
 
           static void CloseHud() {
               if (sNotifInit && sNotifHandle != 0) {
-                  NotificationModule_FinishDynamicNotification(sNotifHandle, 0.25f);
+                  NotificationModule_FinishDynamicNotification(sNotifHandle, 0.1f);
                   sNotifHandle = 0;
               }
               if (sNotifInit) {
@@ -74,7 +82,7 @@ jobs:
               }
           }
 
-          static void UpdateHud() {
+          static void RefreshHud() {
               if (!sHudVisible.load() || !sInGame.load()) {
                   return;
               }
@@ -85,15 +93,27 @@ jobs:
                       return;
                   }
               }
-              uint32_t freeMB = ReadFreeMem2MB();
-              char buf[64];
-              snprintf(buf, sizeof(buf), "RAM MEM2 Libre: %u MB", freeMB);
-              if (sNotifHandle == 0) {
-                  if (NotificationModule_AddDynamicNotification(buf, &sNotifHandle) != NOTIFICATION_MODULE_RESULT_SUCCESS) {
-                      sNotifHandle = 0;
-                  }
+
+              uint32_t mem2Bytes = GetHeapFreeBytes(MEM_BASE_HEAP_MEM2);
+              uint32_t mem1Bytes = GetHeapFreeBytes(MEM_BASE_HEAP_MEM1);
+              uint32_t totalFreeBytes = mem2Bytes + mem1Bytes;
+
+              uint32_t freeMB = totalFreeBytes / (1024 * 1024);
+              uint32_t freeKB = totalFreeBytes / 1024;
+
+              char buf[96];
+              if (freeMB > 0) {
+                  snprintf(buf, sizeof(buf), "RAM Libre: %u MB (%u KB)", freeMB, freeKB);
               } else {
-                  NotificationModule_UpdateDynamicNotificationText(sNotifHandle, buf);
+                  snprintf(buf, sizeof(buf), "RAM Heap Libre: %u KB", freeKB);
+              }
+
+              if (sNotifHandle != 0) {
+                  NotificationModule_FinishDynamicNotification(sNotifHandle, 0.05f);
+                  sNotifHandle = 0;
+              }
+              if (NotificationModule_AddDynamicNotification(buf, &sNotifHandle) != NOTIFICATION_MODULE_RESULT_SUCCESS) {
+                  sNotifHandle = 0;
               }
           }
 
@@ -114,7 +134,7 @@ jobs:
                           sHudVisible.store(nextState);
                           if (nextState) {
                               updateTicks = 0;
-                              UpdateHud();
+                              RefreshHud();
                           } else {
                               CloseHud();
                           }
@@ -124,8 +144,8 @@ jobs:
 
                   if (sHudVisible.load()) {
                       updateTicks++;
-                      if (updateTicks >= 20) {
-                          UpdateHud();
+                      if (updateTicks >= 10) {
+                          RefreshHud();
                           updateTicks = 0;
                       }
                   }
