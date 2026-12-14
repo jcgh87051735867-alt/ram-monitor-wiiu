@@ -31,7 +31,7 @@ jobs:
             ELF2RPL_BIN=$(command -v elf2rpl || find /opt/devkitpro -name "elf2rpl" 2>/dev/null | head -n 1)
 
             powerpc-eabi-g++ -O2 -Wall -std=gnu++20 -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ -I"$WUPS_DIR/include" -I"$WUT_DIR/include" -I"$PORT_DIR/include" -c /tmp/wiiu_build/main.cpp -o /tmp/wiiu_build/main.o
-            powerpc-eabi-g++ -L"$WUPS_DIR/lib" -L"$WUT_DIR/lib" -L"$PORT_DIR/lib" -mcpu=750 -meabi -mhard-float -specs="$SPECS_PATH" /tmp/wiiu_build/main.o -lwups -lwut -o /tmp/wiiu_build/ram_monitor.elf
+            powerpc-eabi-g++ -L"$WUPS_DIR/lib" -L"$WUT_DIR/lib" -L"$PORT_DIR/lib" -mcpu=750 -meabi -mhard-float -specs="$SPECS_PATH" /tmp/wiiu_build/main.o -Wl,--start-group -lwups -lwut -Wl,--end-group -o /tmp/wiiu_build/ram_monitor.elf
             "$ELF2RPL_BIN" /tmp/wiiu_build/ram_monitor.elf /tmp/wiiu_build/ram_monitor.wps
             cp /tmp/wiiu_build/ram_monitor.wps ./ram_monitor.wps
           } > error_log.txt 2>&1 || true
