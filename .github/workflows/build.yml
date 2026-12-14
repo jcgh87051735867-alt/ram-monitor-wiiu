@@ -25,7 +25,7 @@ jobs:
 
             PROJ_DIR="/tmp/wups_src/plugins/example_plugin_cpp"
             MAKEFILE_PATH="$PROJ_DIR/Makefile"
-            sed -i 's/-lwups/-lnotifications -lwups/g' "$MAKEFILE_PATH"
+            printf '\nCXXFLAGS += -I/opt/devkitpro/wums/include\nCFLAGS += -I/opt/devkitpro/wums/include\nLDFLAGS += -L/opt/devkitpro/wums/lib\nLIBS := -lnotifications $(LIBS)\n' >> "$MAKEFILE_PATH"
 
             SRC_FILE=$(find "$PROJ_DIR/src" -name "main.cpp" 2>/dev/null | head -n 1)
             cat << 'EOF' > "$SRC_FILE"
