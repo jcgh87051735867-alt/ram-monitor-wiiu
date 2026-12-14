@@ -8,7 +8,7 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar RAM Monitor sin pantalla borrosa
+      - name: Compilar RAM Monitor con diagnostico de memoria
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -43,8 +43,8 @@ jobs:
           #include <cstdint>
 
           WUPS_PLUGIN_NAME("RAM Monitor");
-          WUPS_PLUGIN_DESCRIPTION("Monitor MEM2 en juego con L+R+Abajo sin OSScreen");
-          WUPS_PLUGIN_VERSION("v4.2-clean");
+          WUPS_PLUGIN_DESCRIPTION("Diagnostico de memoria MEM2/MEM1/FG con L+R+Abajo");
+          WUPS_PLUGIN_VERSION("v4.3-memprobe");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -59,21 +59,25 @@ jobs:
           static NotificationModuleHandle sNotifHandle = 0;
           static bool sNotifInit = false;
 
-          static uint32_t ReadFreeMem2KB() {
-              MEMHeapHandle h2 = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
-              uint32_t b2 = 0;
-              if (h2 != nullptr) {
-                  b2 = MEMGetAllocatableSizeForExpHeapEx(h2, 4);
-                  if (b2 == 0) {
-                      b2 = MEMGetAllocatableSizeForFrmHeapEx(h2, 4);
-                  }
+          static uint32_t ProbeHeapBytes(MEMBaseHeapType type) {
+              MEMHeapHandle h = MEMGetBaseHeapHandle(type);
+              if (h == nullptr) {
+                  return 0;
               }
-              return b2 / 1024;
+              uint32_t expAlloc = MEMGetAllocatableSizeForExpHeapEx(h, 4);
+              if (expAlloc > 0) {
+                  return expAlloc;
+              }
+              uint32_t expTotalFree = MEMGetTotalFreeSizeForExpHeap(h);
+              if (expTotalFree > 0) {
+                  return expTotalFree;
+              }
+              return MEMGetAllocatableSizeForFrmHeapEx(h, 4);
           }
 
           static void CloseHud() {
               if (sNotifInit && sNotifHandle != 0) {
-                  NotificationModule_FinishDynamicNotification(sNotifHandle, 0.25f);
+                  NotificationModule_FinishDynamicNotification(sNotifHandle, 0.2f);
                   sNotifHandle = 0;
               }
               if (sNotifInit) {
@@ -82,7 +86,7 @@ jobs:
               }
           }
 
-          static void UpdateHud() {
+          static void UpdateHud(uint32_t seq) {
               if (!sHudVisible.load() || !sInGame.load()) {
                   return;
               }
@@ -94,9 +98,19 @@ jobs:
                   }
               }
 
-              uint32_t mem2KB = ReadFreeMem2KB();
-              char buf[64];
-              snprintf(buf, sizeof(buf), "RAM MEM2 Libre: %u KB (%u MB)", mem2KB, mem2KB / 1024);
+              uint32_t m2KB = ProbeHeapBytes(MEM_BASE_HEAP_MEM2) / 1024;
+              uint32_t m1KB = ProbeHeapBytes(MEM_BASE_HEAP_MEM1) / 1024;
+              uint32_t fgKB = ProbeHeapBytes(MEM_BASE_HEAP_FG) / 1024;
+
+              uint32_t boundMem2 = 0;
+              uint32_t boundFg = 0;
+              OSGetMemBound(OS_MEM_BOUND_MEM2, &boundMem2, nullptr);
+              OSGetMemBound(OS_MEM_BOUND_FG, &boundFg, nullptr);
+
+              char buf[120];
+              snprintf(buf, sizeof(buf), "#%u H2:%uKB H1:%uKB FG:%uKB B2:%uKB",
+                       seq, m2KB, m1KB, fgKB, boundMem2 / 1024);
+              (void)boundFg;
 
               if (sNotifHandle == 0) {
                   if (NotificationModule_AddDynamicNotification(buf, &sNotifHandle) != NOTIFICATION_MODULE_RESULT_SUCCESS) {
@@ -113,6 +127,7 @@ jobs:
               const uint32_t combo = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;
               bool comboWasHeld = false;
               int ticks = 0;
+              uint32_t seq = 0;
 
               while (sThreadRunning.load() && sInGame.load()) {
                   VPADStatus status{};
@@ -124,7 +139,8 @@ jobs:
                           sHudVisible.store(nextState);
                           ticks = 0;
                           if (nextState) {
-                              UpdateHud();
+                              seq++;
+                              UpdateHud(seq);
                           } else {
                               CloseHud();
                           }
@@ -134,8 +150,9 @@ jobs:
 
                   if (sHudVisible.load()) {
                       ticks++;
-                      if (ticks >= 15) {
-                          UpdateHud();
+                      if (ticks >= 10) {
+                          seq++;
+                          UpdateHud(seq);
                           ticks = 0;
                       }
                   }
