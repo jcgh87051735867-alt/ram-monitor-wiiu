@@ -8,7 +8,7 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar RAM Monitor sin animacion de banner
+      - name: Compilar RAM Monitor con hook GX2SwapScanBuffers
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -27,28 +27,26 @@ jobs:
           #include <coreinit/memexpheap.h>
           #include <coreinit/memfrmheap.h>
           #include <coreinit/memory.h>
-          #include <coreinit/thread.h>
           #include <coreinit/time.h>
           #include <coreinit/debug.h>
+          #include <gx2/swap.h>
           #include <vpad/input.h>
           #include <atomic>
           #include <cstdio>
           #include <cstdint>
 
           WUPS_PLUGIN_NAME("RAM Monitor");
-          WUPS_PLUGIN_DESCRIPTION("Lectura MEM2 en juego con L+R+Abajo sin animacion de banner");
-          WUPS_PLUGIN_VERSION("v3.0-hudfix");
+          WUPS_PLUGIN_DESCRIPTION("Monitor MEM2 en GX2SwapScanBuffers con L+R+Abajo");
+          WUPS_PLUGIN_VERSION("v4.0-gx2");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
           WUPS_USE_WUT_DEVOPTAB();
 
           static std::atomic<bool> sInGame{false};
-          static std::atomic<bool> sHudActive{false};
-          static std::atomic<bool> sThreadRunning{false};
-          static OSThread sThread;
-          static uint8_t sStack[8192] __attribute__((aligned(8)));
-          static bool sThreadCreated = false;
+          static std::atomic<bool> sHudEnabled{false};
+          static bool sComboPrevHeld = false;
+          static OSTime sLastLogTime = 0;
 
           static uint32_t ReadFreeMem2KB() {
               MEMHeapHandle h2 = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
@@ -62,91 +60,56 @@ jobs:
               return b2 / 1024;
           }
 
-          static uint32_t ReadFreeMem1KB() {
-              MEMHeapHandle h1 = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM1);
-              uint32_t b1 = 0;
-              if (h1 != nullptr) {
-                  b1 = MEMGetAllocatableSizeForExpHeapEx(h1, 4);
-                  if (b1 == 0) {
-                      b1 = MEMGetAllocatableSizeForFrmHeapEx(h1, 4);
-                  }
-              }
-              return b1 / 1024;
-          }
-
-          static int GameLoopThread(int argc, const char **argv) {
-              (void)argc;
-              (void)argv;
+          static void PollInputToggle() {
               const uint32_t combo = VPAD_BUTTON_L | VPAD_BUTTON_R | VPAD_BUTTON_DOWN;
-              bool comboWasHeld = false;
-              int printTicks = 0;
-              uint32_t lastMem2KB = 0xFFFFFFFF;
-              uint32_t lastMem1KB = 0xFFFFFFFF;
-
-              while (sThreadRunning.load() && sInGame.load()) {
-                  VPADStatus status{};
-                  VPADReadError error = VPAD_READ_SUCCESS;
-                  if (VPADRead(VPAD_CHAN_0, &status, 1, &error) > 0 && error == VPAD_READ_SUCCESS) {
-                      bool comboHeld = ((status.hold & combo) == combo);
-                      if (comboHeld && !comboWasHeld) {
-                          bool nextState = !sHudActive.load();
-                          sHudActive.store(nextState);
-                          printTicks = 10;
-                          lastMem2KB = 0xFFFFFFFF;
-                      }
-                      comboWasHeld = comboHeld;
+              VPADStatus status{};
+              VPADReadError error = VPAD_READ_SUCCESS;
+              if (VPADRead(VPAD_CHAN_0, &status, 1, &error) > 0 && error == VPAD_READ_SUCCESS) {
+                  bool held = ((status.hold & combo) == combo);
+                  if (held && !sComboPrevHeld) {
+                      bool nextState = !sHudEnabled.load();
+                      sHudEnabled.store(nextState);
+                      sLastLogTime = 0;
+                      OSReport("[RAM_MONITOR] HUD %s\n", nextState ? "ACTIVADO" : "DESACTIVADO");
                   }
-
-                  if (sHudActive.load()) {
-                      uint32_t mem2KB = ReadFreeMem2KB();
-                      uint32_t mem1KB = ReadFreeMem1KB();
-                      printTicks++;
-                      if (printTicks >= 5 || mem2KB != lastMem2KB || mem1KB != lastMem1KB) {
-                          OSReport("[RAM_MONITOR] MEM2 libre: %u KB (%u MB) | MEM1 libre: %u KB\n",
-                                   mem2KB, mem2KB / 1024, mem1KB);
-                          lastMem2KB = mem2KB;
-                          lastMem1KB = mem1KB;
-                          printTicks = 0;
-                      }
-                  }
-
-                  OSSleepTicks(OSMillisecondsToTicks(100));
-              }
-              return 0;
-          }
-
-          static void StopSession() {
-              sInGame.store(false);
-              sHudActive.store(false);
-              sThreadRunning.store(false);
-              if (sThreadCreated) {
-                  OSJoinThread(&sThread, nullptr);
-                  sThreadCreated = false;
+                  sComboPrevHeld = held;
               }
           }
+
+          DECL_FUNCTION(void, GX2SwapScanBuffers, void) {
+              if (sInGame.load()) {
+                  PollInputToggle();
+                  if (sHudEnabled.load()) {
+                      OSTime now = OSGetSystemTime();
+                      if (sLastLogTime == 0 || (now - sLastLogTime) >= OSMillisecondsToTicks(500)) {
+                          uint32_t mem2KB = ReadFreeMem2KB();
+                          OSReport("[RAM_MONITOR] MEM2 libre: %u KB (%u MB)\n", mem2KB, mem2KB / 1024);
+                          sLastLogTime = now;
+                      }
+                  }
+              }
+              real_GX2SwapScanBuffers();
+          }
+
+          WUPS_MUST_REPLACE(GX2SwapScanBuffers, WUPS_LOADER_LIBRARY_GX2, GX2SwapScanBuffers);
 
           INITIALIZE_PLUGIN() {}
 
           DEINITIALIZE_PLUGIN() {
-              StopSession();
+              sHudEnabled.store(false);
+              sInGame.store(false);
           }
 
           ON_APPLICATION_START() {
-              StopSession();
+              sComboPrevHeld = false;
+              sLastLogTime = 0;
               sInGame.store(true);
-              sThreadRunning.store(true);
-              if (OSCreateThread(&sThread, GameLoopThread, 0, nullptr,
-                                 sStack + sizeof(sStack), sizeof(sStack),
-                                 20, OS_THREAD_ATTRIB_AFFINITY_ANY)) {
-                  sThreadCreated = true;
-                  OSResumeThread(&sThread);
-              } else {
-                  sThreadRunning.store(false);
-              }
           }
 
           ON_APPLICATION_ENDS() {
-              StopSession();
+              sHudEnabled.store(false);
+              sInGame.store(false);
+              sComboPrevHeld = false;
           }
           EOF
 
