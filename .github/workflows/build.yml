@@ -8,7 +8,7 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar RAM Monitor
+      - name: Compilar RAM Monitor bajo demanda en menu
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -43,8 +43,8 @@ jobs:
           #include <cstdint>
 
           WUPS_PLUGIN_NAME("RAM Monitor");
-          WUPS_PLUGIN_DESCRIPTION("Monitor MEM2 configurable");
-          WUPS_PLUGIN_VERSION("v1.5");
+          WUPS_PLUGIN_DESCRIPTION("Monitor MEM2 activable desde menu");
+          WUPS_PLUGIN_VERSION("v1.7-menu");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -52,7 +52,7 @@ jobs:
 
           static std::atomic<uint32_t> sFreeMB{0};
           static std::atomic<bool> sRunning{false};
-          static std::atomic<bool> sShowOverlay{true};
+          static std::atomic<bool> sMonitorEnabled{false};
           static std::atomic<uint32_t> sIntervalSec{2};
           static OSThread sMonitorThread;
           static uint8_t sThreadStack[8192] __attribute__((aligned(8)));
@@ -66,17 +66,6 @@ jobs:
               return b / (1024 * 1024);
           }
 
-          static void EnsureNotificationCreated(uint32_t freeMB) {
-              if (!sNotifReady || sNotifHandle != 0) {
-                  return;
-              }
-              char buf[64];
-              snprintf(buf, sizeof(buf), "RAM MEM2 Libre: %u MB", freeMB);
-              if (NotificationModule_AddDynamicNotification(buf, &sNotifHandle) != NOTIFICATION_MODULE_RESULT_SUCCESS) {
-                  sNotifHandle = 0;
-              }
-          }
-
           static void DestroyNotificationIfNeeded() {
               if (sNotifReady && sNotifHandle != 0) {
                   NotificationModule_FinishDynamicNotification(sNotifHandle, 0.25f);
@@ -84,23 +73,42 @@ jobs:
               }
           }
 
-          static void RefreshOverlay(uint32_t freeMB) {
-              if (!sNotifReady) {
+          static void UpdateOverlayText(uint32_t freeMB) {
+              if (!sNotifReady || !sMonitorEnabled.load()) {
                   return;
               }
-              if (!sShowOverlay.load()) {
-                  DestroyNotificationIfNeeded();
-                  return;
-              }
-              EnsureNotificationCreated(freeMB);
-              if (sNotifHandle != 0) {
-                  char buf[64];
-                  snprintf(buf, sizeof(buf), "RAM MEM2 Libre: %u MB", freeMB);
+              char buf[64];
+              snprintf(buf, sizeof(buf), "RAM MEM2 Libre: %u MB", freeMB);
+              if (sNotifHandle == 0) {
+                  if (NotificationModule_AddDynamicNotification(buf, &sNotifHandle) != NOTIFICATION_MODULE_RESULT_SUCCESS) {
+                      sNotifHandle = 0;
+                  }
+              } else {
                   NotificationModule_UpdateDynamicNotificationText(sNotifHandle, buf);
               }
           }
 
-          static void StopSession() {
+          static int MonitorThreadEntry(int argc, const char **argv) {
+              (void)argc;
+              (void)argv;
+              while (sRunning.load() && sMonitorEnabled.load()) {
+                  uint32_t current = ReadFreeMem2MB();
+                  sFreeMB.store(current);
+                  UpdateOverlayText(current);
+
+                  uint32_t sec = sIntervalSec.load();
+                  if (sec < 1) {
+                      sec = 1;
+                  }
+                  for (uint32_t i = 0; i < sec && sRunning.load() && sMonitorEnabled.load(); ++i) {
+                      OSSleepTicks(OSMillisecondsToTicks(1000));
+                  }
+              }
+              return 0;
+          }
+
+          static void StopMonitor() {
+              sMonitorEnabled.store(false);
               sRunning.store(false);
               if (sThreadCreated) {
                   OSJoinThread(&sMonitorThread, nullptr);
@@ -113,10 +121,41 @@ jobs:
               }
           }
 
-          static void ShowOverlayChanged(ConfigItemBoolean *item, bool newValue) {
+          static void StartMonitor() {
+              StopMonitor();
+              sMonitorEnabled.store(true);
+
+              uint32_t initial = ReadFreeMem2MB();
+              sFreeMB.store(initial);
+
+              if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
+                  sNotifReady = true;
+                  UpdateOverlayText(initial);
+              }
+
+              sRunning.store(true);
+              if (OSCreateThread(&sMonitorThread, MonitorThreadEntry, 0, nullptr,
+                                 sThreadStack + sizeof(sThreadStack), sizeof(sThreadStack),
+                                 16, OS_THREAD_ATTRIB_AFFINITY_ANY)) {
+                  sThreadCreated = true;
+                  OSResumeThread(&sMonitorThread);
+              } else {
+                  sRunning.store(false);
+                  sMonitorEnabled.store(false);
+              }
+          }
+
+          static void ApplyMonitorState() {
+              if (sMonitorEnabled.load()) {
+                  StartMonitor();
+              } else {
+                  StopMonitor();
+              }
+          }
+
+          static void MonitorEnabledChanged(ConfigItemBoolean *item, bool newValue) {
               (void)item;
-              sShowOverlay.store(newValue);
-              RefreshOverlay(sFreeMB.load());
+              sMonitorEnabled.store(newValue);
           }
 
           static void IntervalChanged(ConfigItemIntegerRange *item, int32_t newValue) {
@@ -131,11 +170,11 @@ jobs:
           }
 
           static WUPSConfigAPICallbackStatus ConfigMenuOpened(WUPSConfigCategoryHandle rootHandle) {
-              WUPSConfigItemHandle showItem{};
-              if (WUPSConfigItemBoolean_CreateEx("show_overlay", "Mostrar en pantalla",
-                                                 true, sShowOverlay.load(),
-                                                 ShowOverlayChanged, "Si", "No", &showItem) == WUPSCONFIG_API_RESULT_SUCCESS) {
-                  WUPSConfigAPI_Category_AddItem(rootHandle, showItem);
+              WUPSConfigItemHandle enableItem{};
+              if (WUPSConfigItemBoolean_CreateEx("monitor_enabled", "Activar monitor RAM",
+                                                 false, sMonitorEnabled.load(),
+                                                 MonitorEnabledChanged, "Si", "No", &enableItem) == WUPSCONFIG_API_RESULT_SUCCESS) {
+                  WUPSConfigAPI_Category_AddItem(rootHandle, enableItem);
               }
 
               WUPSConfigItemHandle intervalItem{};
@@ -149,26 +188,7 @@ jobs:
           }
 
           static void ConfigMenuClosed() {
-              RefreshOverlay(sFreeMB.load());
-          }
-
-          static int MonitorThreadEntry(int argc, const char **argv) {
-              (void)argc;
-              (void)argv;
-              while (sRunning.load()) {
-                  uint32_t current = ReadFreeMem2MB();
-                  sFreeMB.store(current);
-                  RefreshOverlay(current);
-
-                  uint32_t sec = sIntervalSec.load();
-                  if (sec < 1) {
-                      sec = 1;
-                  }
-                  for (uint32_t i = 0; i < sec && sRunning.load(); ++i) {
-                      OSSleepTicks(OSMillisecondsToTicks(1000));
-                  }
-              }
-              return 0;
+              ApplyMonitorState();
           }
 
           INITIALIZE_PLUGIN() {
@@ -177,32 +197,11 @@ jobs:
           }
 
           DEINITIALIZE_PLUGIN() {
-              StopSession();
-          }
-
-          ON_APPLICATION_START() {
-              StopSession();
-              uint32_t initial = ReadFreeMem2MB();
-              sFreeMB.store(initial);
-
-              if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
-                  sNotifReady = true;
-                  RefreshOverlay(initial);
-              }
-
-              sRunning.store(true);
-              if (OSCreateThread(&sMonitorThread, MonitorThreadEntry, 0, nullptr,
-                                 sThreadStack + sizeof(sThreadStack), sizeof(sThreadStack),
-                                 16, OS_THREAD_ATTRIB_AFFINITY_ANY)) {
-                  sThreadCreated = true;
-                  OSResumeThread(&sMonitorThread);
-              } else {
-                  sRunning.store(false);
-              }
+              StopMonitor();
           }
 
           ON_APPLICATION_ENDS() {
-              StopSession();
+              StopMonitor();
           }
           EOF
 
