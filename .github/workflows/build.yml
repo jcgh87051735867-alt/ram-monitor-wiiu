@@ -15,17 +15,13 @@ jobs:
             export DEVKITPPC="${DEVKITPPC:-$DEVKITPRO/devkitPPC}"
             export PATH="$DEVKITPPC/bin:$DEVKITPRO/tools/bin:$PATH"
 
-            git clone --depth 1 https://github.com/devkitPro/wut.git /tmp/wut_src
-            make -C /tmp/wut_src
-            make -C /tmp/wut_src install
-
             git clone --depth 1 https://github.com/wiiu-env/WiiUPluginSystem.git /tmp/wups_src
             make -C /tmp/wups_src
             make -C /tmp/wups_src install
 
             PROJ_DIR="/tmp/wups_src/plugins/example_plugin_cpp"
             SRC_FILE=$(find "$PROJ_DIR/src" -name "main.cpp" 2>/dev/null | head -n 1)
-            printf '%s\n' '#include <wups.h>' '#include <coreinit/memexpheap.h>' '#include <cstdint>' 'WUPS_PLUGIN_NAME("RAM Monitor");' 'WUPS_PLUGIN_DESCRIPTION("Monitor MEM2");' 'WUPS_PLUGIN_VERSION("v1.0");' 'WUPS_PLUGIN_AUTHOR("Usuario");' 'WUPS_PLUGIN_LICENSE("GPLv3");' 'static uint32_t sFreeMB = 0;' 'INITIALIZE_PLUGIN() {}' 'DEINITIALIZE_PLUGIN() {}' 'ON_APPLICATION_START() { MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2); uint32_t b = (h != nullptr) ? MEMGetAllocatableSizeForExpHeapEx(h, 4) : 0; sFreeMB = b / (1024 * 1024); }' 'ON_APPLICATION_ENDS() { sFreeMB = 0; }' > "$SRC_FILE"
+            printf '%s\n' 'extern "C" __attribute__((weak)) void __init_wut_thread(void) {}' '#include <wups.h>' '#include <coreinit/memexpheap.h>' '#include <cstdint>' 'WUPS_PLUGIN_NAME("RAM Monitor");' 'WUPS_PLUGIN_DESCRIPTION("Monitor MEM2");' 'WUPS_PLUGIN_VERSION("v1.0");' 'WUPS_PLUGIN_AUTHOR("Usuario");' 'WUPS_PLUGIN_LICENSE("GPLv3");' 'static uint32_t sFreeMB = 0;' 'INITIALIZE_PLUGIN() {}' 'DEINITIALIZE_PLUGIN() {}' 'ON_APPLICATION_START() { MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2); uint32_t b = (h != nullptr) ? MEMGetAllocatableSizeForExpHeapEx(h, 4) : 0; sFreeMB = b / (1024 * 1024); }' 'ON_APPLICATION_ENDS() { sFreeMB = 0; }' > "$SRC_FILE"
 
             make -C "$PROJ_DIR"
             WPS_FILE=$(find "$PROJ_DIR" -name "*.wps" 2>/dev/null | head -n 1)
