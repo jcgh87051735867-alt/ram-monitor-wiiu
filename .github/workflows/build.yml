@@ -8,7 +8,7 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar plugin minimo de prueba
+      - name: Compilar RAM Monitor
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -19,22 +19,191 @@ jobs:
             make -C /tmp/wups_src
             make -C /tmp/wups_src install
 
+            git clone --depth 1 https://github.com/wiiu-env/libnotifications.git /tmp/notif_src
+            make -C /tmp/notif_src
+            make -C /tmp/notif_src install
+
             PROJ_DIR="/tmp/wups_src/plugins/example_plugin_cpp"
+            MAKEFILE_PATH="$PROJ_DIR/Makefile"
+            printf '\nCXXFLAGS += -I/opt/devkitpro/wums/include\nCFLAGS += -I/opt/devkitpro/wums/include\nLDFLAGS += -L/opt/devkitpro/wums/lib\nLIBS := -lnotifications $(LIBS)\n' >> "$MAKEFILE_PATH"
+
             SRC_FILE=$(find "$PROJ_DIR/src" -name "main.cpp" 2>/dev/null | head -n 1)
             cat << 'EOF' > "$SRC_FILE"
           extern "C" __attribute__((weak)) void __init_wut_thread(void) {}
           #include <wups.h>
+          #include <wups/config.h>
+          #include <wups/config/WUPSConfigItemBoolean.h>
+          #include <wups/config/WUPSConfigItemIntegerRange.h>
+          #include <notifications/notifications.h>
+          #include <coreinit/memexpheap.h>
+          #include <coreinit/thread.h>
+          #include <coreinit/time.h>
+          #include <atomic>
+          #include <cstdio>
+          #include <cstdint>
 
           WUPS_PLUGIN_NAME("RAM Monitor");
-          WUPS_PLUGIN_DESCRIPTION("Test arranque minimo");
-          WUPS_PLUGIN_VERSION("v1.0-test");
+          WUPS_PLUGIN_DESCRIPTION("Monitor MEM2 configurable");
+          WUPS_PLUGIN_VERSION("v1.5");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
-          INITIALIZE_PLUGIN() {}
-          DEINITIALIZE_PLUGIN() {}
-          ON_APPLICATION_START() {}
-          ON_APPLICATION_ENDS() {}
+          WUPS_USE_WUT_DEVOPTAB();
+
+          static std::atomic<uint32_t> sFreeMB{0};
+          static std::atomic<bool> sRunning{false};
+          static std::atomic<bool> sShowOverlay{true};
+          static std::atomic<uint32_t> sIntervalSec{2};
+          static OSThread sMonitorThread;
+          static uint8_t sThreadStack[8192] __attribute__((aligned(8)));
+          static NotificationModuleHandle sNotifHandle = 0;
+          static bool sNotifReady = false;
+          static bool sThreadCreated = false;
+
+          static uint32_t ReadFreeMem2MB() {
+              MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
+              uint32_t b = (h != nullptr) ? MEMGetAllocatableSizeForExpHeapEx(h, 4) : 0;
+              return b / (1024 * 1024);
+          }
+
+          static void EnsureNotificationCreated(uint32_t freeMB) {
+              if (!sNotifReady || sNotifHandle != 0) {
+                  return;
+              }
+              char buf[64];
+              snprintf(buf, sizeof(buf), "RAM MEM2 Libre: %u MB", freeMB);
+              if (NotificationModule_AddDynamicNotification(buf, &sNotifHandle) != NOTIFICATION_MODULE_RESULT_SUCCESS) {
+                  sNotifHandle = 0;
+              }
+          }
+
+          static void DestroyNotificationIfNeeded() {
+              if (sNotifReady && sNotifHandle != 0) {
+                  NotificationModule_FinishDynamicNotification(sNotifHandle, 0.25f);
+                  sNotifHandle = 0;
+              }
+          }
+
+          static void RefreshOverlay(uint32_t freeMB) {
+              if (!sNotifReady) {
+                  return;
+              }
+              if (!sShowOverlay.load()) {
+                  DestroyNotificationIfNeeded();
+                  return;
+              }
+              EnsureNotificationCreated(freeMB);
+              if (sNotifHandle != 0) {
+                  char buf[64];
+                  snprintf(buf, sizeof(buf), "RAM MEM2 Libre: %u MB", freeMB);
+                  NotificationModule_UpdateDynamicNotificationText(sNotifHandle, buf);
+              }
+          }
+
+          static void StopSession() {
+              sRunning.store(false);
+              if (sThreadCreated) {
+                  OSJoinThread(&sMonitorThread, nullptr);
+                  sThreadCreated = false;
+              }
+              DestroyNotificationIfNeeded();
+              if (sNotifReady) {
+                  NotificationModule_DeInitLibrary();
+                  sNotifReady = false;
+              }
+          }
+
+          static void ShowOverlayChanged(ConfigItemBoolean *item, bool newValue) {
+              (void)item;
+              sShowOverlay.store(newValue);
+              RefreshOverlay(sFreeMB.load());
+          }
+
+          static void IntervalChanged(ConfigItemIntegerRange *item, int32_t newValue) {
+              (void)item;
+              if (newValue < 1) {
+                  newValue = 1;
+              }
+              if (newValue > 30) {
+                  newValue = 30;
+              }
+              sIntervalSec.store(static_cast<uint32_t>(newValue));
+          }
+
+          static WUPSConfigAPICallbackStatus ConfigMenuOpened(WUPSConfigCategoryHandle rootHandle) {
+              WUPSConfigItemHandle showItem{};
+              if (WUPSConfigItemBoolean_CreateEx("show_overlay", "Mostrar en pantalla",
+                                                 true, sShowOverlay.load(),
+                                                 ShowOverlayChanged, "Si", "No", &showItem) == WUPSCONFIG_API_RESULT_SUCCESS) {
+                  WUPSConfigAPI_Category_AddItem(rootHandle, showItem);
+              }
+
+              WUPSConfigItemHandle intervalItem{};
+              if (WUPSConfigItemIntegerRange_Create("interval_sec", "Intervalo (segundos)",
+                                                  2, static_cast<int32_t>(sIntervalSec.load()),
+                                                  1, 30, IntervalChanged, &intervalItem) == WUPSCONFIG_API_RESULT_SUCCESS) {
+                  WUPSConfigAPI_Category_AddItem(rootHandle, intervalItem);
+              }
+
+              return WUPSCONFIG_API_CALLBACK_RESULT_SUCCESS;
+          }
+
+          static void ConfigMenuClosed() {
+              RefreshOverlay(sFreeMB.load());
+          }
+
+          static int MonitorThreadEntry(int argc, const char **argv) {
+              (void)argc;
+              (void)argv;
+              while (sRunning.load()) {
+                  uint32_t current = ReadFreeMem2MB();
+                  sFreeMB.store(current);
+                  RefreshOverlay(current);
+
+                  uint32_t sec = sIntervalSec.load();
+                  if (sec < 1) {
+                      sec = 1;
+                  }
+                  for (uint32_t i = 0; i < sec && sRunning.load(); ++i) {
+                      OSSleepTicks(OSMillisecondsToTicks(1000));
+                  }
+              }
+              return 0;
+          }
+
+          INITIALIZE_PLUGIN() {
+              WUPSConfigAPIOptionsV1 configOptions{};
+              WUPSConfigAPI_Init(configOptions, ConfigMenuOpened, ConfigMenuClosed);
+          }
+
+          DEINITIALIZE_PLUGIN() {
+              StopSession();
+          }
+
+          ON_APPLICATION_START() {
+              StopSession();
+              uint32_t initial = ReadFreeMem2MB();
+              sFreeMB.store(initial);
+
+              if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
+                  sNotifReady = true;
+                  RefreshOverlay(initial);
+              }
+
+              sRunning.store(true);
+              if (OSCreateThread(&sMonitorThread, MonitorThreadEntry, 0, nullptr,
+                                 sThreadStack + sizeof(sThreadStack), sizeof(sThreadStack),
+                                 16, OS_THREAD_ATTRIB_AFFINITY_ANY)) {
+                  sThreadCreated = true;
+                  OSResumeThread(&sMonitorThread);
+              } else {
+                  sRunning.store(false);
+              }
+          }
+
+          ON_APPLICATION_ENDS() {
+              StopSession();
+          }
           EOF
 
             make -C "$PROJ_DIR"
