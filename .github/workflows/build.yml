@@ -8,7 +8,7 @@ jobs:
     container:
       image: wiiuenv/devkitppc:latest
     steps:
-      - name: Compilar RAM Monitor con diagnostico de heaps
+      - name: Compilar RAM Monitor con refresco directo
         run: |
           {
             export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -43,8 +43,8 @@ jobs:
           #include <cstdint>
 
           WUPS_PLUGIN_NAME("RAM Monitor");
-          WUPS_PLUGIN_DESCRIPTION("Diagnostico de memoria MEM2/MEM1/FG con L+R+Abajo");
-          WUPS_PLUGIN_VERSION("v4.4-heaps");
+          WUPS_PLUGIN_DESCRIPTION("Prueba de refresco en vivo con L+R+Abajo");
+          WUPS_PLUGIN_VERSION("v4.5-livecheck");
           WUPS_PLUGIN_AUTHOR("Usuario");
           WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -54,9 +54,8 @@ jobs:
           static std::atomic<bool> sHudVisible{false};
           static std::atomic<bool> sThreadRunning{false};
           static OSThread sThread;
-          static uint8_t sStack[8192] __attribute__((aligned(8)));
+          static uint8_t sStack[16384] __attribute__((aligned(8)));
           static bool sThreadCreated = false;
-          static NotificationModuleHandle sNotifHandle = 0;
           static bool sNotifInit = false;
 
           static uint32_t ProbeHeapBytes(MEMBaseHeapType type) {
@@ -75,44 +74,37 @@ jobs:
               return MEMGetAllocatableSizeForFrmHeapEx(h, 4);
           }
 
-          static void CloseHud() {
-              if (sNotifInit && sNotifHandle != 0) {
-                  NotificationModule_FinishDynamicNotification(sNotifHandle, 0.2f);
-                  sNotifHandle = 0;
+          static void EnsureNotifInit() {
+              if (!sNotifInit) {
+                  if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
+                      sNotifInit = true;
+                  }
               }
+          }
+
+          static void DeinitNotifIfNeeded() {
               if (sNotifInit) {
                   NotificationModule_DeInitLibrary();
                   sNotifInit = false;
               }
           }
 
-          static void UpdateHud(uint32_t seq) {
-              if (!sHudVisible.load() || !sInGame.load()) {
+          static void ShowStatusLine(uint32_t seq) {
+              if (!sInGame.load()) {
                   return;
               }
+              EnsureNotifInit();
               if (!sNotifInit) {
-                  if (NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS) {
-                      sNotifInit = true;
-                  } else {
-                      return;
-                  }
+                  return;
               }
-
               uint32_t m2KB = ProbeHeapBytes(MEM_BASE_HEAP_MEM2) / 1024;
               uint32_t m1KB = ProbeHeapBytes(MEM_BASE_HEAP_MEM1) / 1024;
               uint32_t fgKB = ProbeHeapBytes(MEM_BASE_HEAP_FG) / 1024;
 
-              char buf[120];
+              char buf[128];
               snprintf(buf, sizeof(buf), "#%u H2:%uKB H1:%uKB FG:%uKB",
                        seq, m2KB, m1KB, fgKB);
-
-              if (sNotifHandle == 0) {
-                  if (NotificationModule_AddDynamicNotification(buf, &sNotifHandle) != NOTIFICATION_MODULE_RESULT_SUCCESS) {
-                      sNotifHandle = 0;
-                  }
-              } else {
-                  NotificationModule_UpdateDynamicNotificationText(sNotifHandle, buf);
-              }
+              NotificationModule_AddNotification(buf);
           }
 
           static int GameLoopThread(int argc, const char **argv) {
@@ -134,9 +126,9 @@ jobs:
                           ticks = 0;
                           if (nextState) {
                               seq++;
-                              UpdateHud(seq);
+                              ShowStatusLine(seq);
                           } else {
-                              CloseHud();
+                              DeinitNotifIfNeeded();
                           }
                       }
                       comboWasHeld = comboHeld;
@@ -144,9 +136,9 @@ jobs:
 
                   if (sHudVisible.load()) {
                       ticks++;
-                      if (ticks >= 10) {
+                      if (ticks >= 25) {
                           seq++;
-                          UpdateHud(seq);
+                          ShowStatusLine(seq);
                           ticks = 0;
                       }
                   }
@@ -154,7 +146,7 @@ jobs:
                   OSSleepTicks(OSMillisecondsToTicks(100));
               }
 
-              CloseHud();
+              DeinitNotifIfNeeded();
               return 0;
           }
 
@@ -166,7 +158,7 @@ jobs:
                   OSJoinThread(&sThread, nullptr);
                   sThreadCreated = false;
               }
-              CloseHud();
+              DeinitNotifIfNeeded();
           }
 
           INITIALIZE_PLUGIN() {}
